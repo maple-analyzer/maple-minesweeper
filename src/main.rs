@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod game;
 mod platform;
 mod tray;
 
@@ -16,6 +17,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
 use config::{ConfigStore, WindowPos, WindowSize};
+use game::{CellView, Game, Phase};
 
 /// 가로 배치 기준 크기: [정보 구역 96 | 보드 288] + 여백, 제목줄 24
 const LANDSCAPE_BASE: (f32, f32) = (402.0, 324.0);
@@ -24,20 +26,27 @@ const PORTRAIT_BASE: (f32, f32) = (300.0, 374.0);
 /// 최소 크기 = 기준 크기의 이 배율
 const MIN_SCALE: f32 = 0.6;
 const TICK: Duration = Duration::from_millis(100);
-const CELL_COUNT: usize = 81;
+/// 지금은 초급만 (난이도 선택은 3단계)
+const BEGINNER: (usize, usize, usize) = (9, 9, 10);
 
-// 0단계 임시 칸 상태 (ui/app.slint와 같은 값)
-const CLOSED: i32 = 0;
-const OPEN: i32 = 1;
-const FLAG: i32 = 2;
-const QUESTION: i32 = 3;
+/// 칸 모습 → ui/app.slint의 칸 값
+fn cell_code(view: CellView) -> i32 {
+    match view {
+        CellView::Closed => 0,
+        CellView::Flag => 1,
+        CellView::Question => 2,
+        CellView::Exploded => 3,
+        CellView::Mine => 4,
+        CellView::WrongFlag => 5,
+        CellView::Open(n) => 10 + n as i32,
+    }
+}
 
 struct App {
     store: ConfigStore,
     hwnd: Option<HWND>,
+    game: Game,
     cells: Rc<VecModel<i32>>,
-    left_clicks: u32,
-    right_clicks: u32,
 }
 
 impl App {
@@ -55,31 +64,44 @@ impl App {
     }
 
     fn on_cell(&mut self, ui: &AppWindow, index: usize, button: PointerEventButton) {
-        let Some(state) = self.cells.row_data(index) else { return };
-        let next = match button {
-            PointerEventButton::Left => {
-                self.left_clicks += 1;
-                if state == CLOSED { OPEN } else { state }
-            }
-            PointerEventButton::Right => {
-                self.right_clicks += 1;
-                match state {
-                    CLOSED => FLAG,
-                    FLAG => QUESTION,
-                    QUESTION => CLOSED,
-                    other => other,
-                }
-            }
-            _ => state,
+        let changed = match button {
+            PointerEventButton::Left => self.game.open(index),
+            PointerEventButton::Right => self.game.cycle_mark(index),
+            _ => false,
         };
-        self.cells.set_row_data(index, next);
-        self.show_info(ui);
+        if changed {
+            self.refresh(ui);
+        }
     }
 
-    fn show_info(&self, ui: &AppWindow) {
-        let lines: Vec<slint::SharedString> =
-            vec![format!("좌클릭 {}", self.left_clicks).into(), format!("우클릭 {}", self.right_clicks).into()];
-        ui.set_info_lines(ModelRc::new(VecModel::from(lines)));
+    fn new_game(&mut self, ui: &AppWindow) {
+        let (cols, rows, mines) = BEGINNER;
+        self.game = Game::new(cols, rows, mines);
+        self.refresh(ui);
+    }
+
+    /// 게임 상태를 화면에 반영한다. 칸은 바뀐 것만 다시 넣는다.
+    fn refresh(&self, ui: &AppWindow) {
+        if self.cells.row_count() != self.game.len() {
+            self.cells.set_vec(vec![0; self.game.len()]);
+        }
+        for i in 0..self.game.len() {
+            let code = cell_code(self.game.view(i));
+            if self.cells.row_data(i) != Some(code) {
+                self.cells.set_row_data(i, code);
+            }
+        }
+        ui.set_cols(self.game.cols() as i32);
+        ui.set_rows(self.game.rows() as i32);
+        ui.set_mines_text(format!("지뢰 {}", self.game.mines_left()).into());
+        let (status, outcome) = match self.game.phase() {
+            Phase::Ready => ("시작 전", 0),
+            Phase::Playing => ("진행 중", 0),
+            Phase::Won => ("승리!", 1),
+            Phase::Lost => ("펑!", 2),
+        };
+        ui.set_status_text(status.into());
+        ui.set_outcome(outcome);
     }
 
     /// 가로 ↔ 세로 전환. 지금 배율(k)은 그대로 두고 창 비율만 바꾼다.
@@ -172,10 +194,20 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_notice(problem.as_str().into());
     }
 
-    let cells = Rc::new(VecModel::from(vec![CLOSED; CELL_COUNT]));
+    let (cols, rows, mines) = BEGINNER;
+    let cells = Rc::new(VecModel::from(Vec::<i32>::new()));
     ui.set_cells(ModelRc::from(cells.clone()));
-    let app = Rc::new(RefCell::new(App { store, hwnd: None, cells, left_clicks: 0, right_clicks: 0 }));
-    app.borrow().show_info(&ui);
+    let app = Rc::new(RefCell::new(App { store, hwnd: None, game: Game::new(cols, rows, mines), cells }));
+    app.borrow().refresh(&ui);
+
+    ui.on_new_game({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().new_game(&ui);
+            }
+        }
+    });
 
     ui.on_cell_clicked({
         let (app, ui_weak) = (app.clone(), ui.as_weak());

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+fastrand = "2.5.0"
 raw-window-handle = "0.6.2"
 serde = { version = "1.0.229", features = ["derive"] }
 # GPU 없이 소프트웨어 렌더러 + winit 백엔드만 사용 (빠른 시작, 적은 메모리)

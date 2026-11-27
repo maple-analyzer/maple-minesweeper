@@ -36,6 +36,7 @@ export component InkText inherits Rectangle {
     in property <string> text;
     in property <color> text-color: Palette.text;
     in property <length> font-size: 11px;
+    in property <int> font-weight: 400;
     in property <TextHorizontalAlignment> horizontal-alignment: left;
 
     min-width: 0px;
@@ -52,6 +53,7 @@ export component InkText inherits Rectangle {
         text: root.text;
         color: root.text-color;
         font-size: root.font-size;
+        font-weight: root.font-weight;
         horizontal-alignment: root.horizontal-alignment;
         overflow: elide;
     }
@@ -80,6 +82,41 @@ export component CloseButton inherits Rectangle {
             Chrome.close();
         }
     }
+}
+
+// 정보 구역의 버튼 (예: 새 게임).
+export component PanelButton inherits Rectangle {
+    in property <string> text;
+    in property <float> k: 1;
+    callback clicked;
+
+    border-radius: 6px * root.k;
+    background: ta.pressed ? Palette.surface2 : ta.has-hover ? Palette.overlay0 : Palette.surface1;
+
+    InkText {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        text-color: Palette.text;
+        font-size: 12px * root.k;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 칸 위의 ✕ (지뢰). 글리프 대신 선 두 개로 그린다.
+export component Cross inherits Path {
+    in property <color> color;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+    stroke: root.color;
+    stroke-width: max(1px, self.width * 0.13);
+    fill: transparent;
 }
 
 // 제목줄의 작은 글자 버튼 (예: 가로/세로 전환).

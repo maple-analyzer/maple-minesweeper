@@ -2362,6 +2362,7 @@ dependencies = [
 name = "minesweeper"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "raw-window-handle",
  "serde",
  "slint",
