@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::game::Difficulty;
+
 pub const FILE_NAME: &str = "config.toml";
 
 /// 저장된 창 크기의 하한 (논리 px). 실제 최소 크기는 배치(가로/세로)마다 main.rs에서 정한다.
@@ -16,6 +18,8 @@ pub const MIN_WINDOW: (f32, f32) = (150.0, 150.0);
 pub struct Config {
     /// true면 세로 배치 (정보 구역이 보드 위), false면 가로 배치 (정보 구역이 보드 왼쪽)
     pub portrait: bool,
+    /// 마지막 난이도
+    pub difficulty: Difficulty,
     /// 마지막 창 크기 (논리 px). 없으면 기본 크기.
     pub window: Option<WindowSize>,
     /// 마지막 창 위치 (화면 물리 px, 창 왼쪽 위). 없으면 화면 오른쪽 아래.
@@ -142,6 +146,7 @@ mod tests {
         store.config.window = WindowSize::new(400.0, 500.0);
         store.config.position = Some(WindowPos { x: -1200, y: 300 });
         store.config.portrait = true;
+        store.config.difficulty = Difficulty::Expert;
         store.save().unwrap();
         assert_eq!(ConfigStore::load(path).config, store.config);
     }

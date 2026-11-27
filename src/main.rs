@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clock;
 mod config;
 mod game;
 mod platform;
@@ -16,18 +17,22 @@ use slint::platform::PointerEventButton;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
+use clock::{Stopwatch, format_clock};
 use config::{ConfigStore, WindowPos, WindowSize};
-use game::{CellView, Game, Phase};
+use game::{CellView, Difficulty, Game, Phase};
 
-/// 가로 배치 기준 크기: [정보 구역 96 | 보드 288] + 여백, 제목줄 24
-const LANDSCAPE_BASE: (f32, f32) = (402.0, 324.0);
-/// 세로 배치 기준 크기: 보드 288 + 여백, 제목줄 24 + 정보 구역 44
-const PORTRAIT_BASE: (f32, f32) = (300.0, 374.0);
+// 배율 1일 때의 화면 치수 (논리 px). ui/app.slint의 bar-h, pad, panel-w, panel-h와 같아야 한다.
+const BAR: f32 = 24.0;
+const PAD: f32 = 6.0;
+/// 가로 배치: 보드 왼쪽 정보 구역의 폭
+const PANEL_W: f32 = 96.0;
+/// 세로 배치: 보드 위 정보 구역의 높이
+const PANEL_H: f32 = 44.0;
+/// 칸 한 변 (간격 포함)
+const CELL: f32 = 32.0;
 /// 최소 크기 = 기준 크기의 이 배율
 const MIN_SCALE: f32 = 0.6;
 const TICK: Duration = Duration::from_millis(100);
-/// 지금은 초급만 (난이도 선택은 3단계)
-const BEGINNER: (usize, usize, usize) = (9, 9, 10);
 
 /// 칸 모습 → ui/app.slint의 칸 값
 fn cell_code(view: CellView) -> i32 {
@@ -46,6 +51,7 @@ struct App {
     store: ConfigStore,
     hwnd: Option<HWND>,
     game: Game,
+    stopwatch: Stopwatch,
     cells: Rc<VecModel<i32>>,
 }
 
@@ -61,6 +67,7 @@ impl App {
         if platform::take_drag_finished() {
             self.save_window_placement(ui);
         }
+        self.show_time(ui);
     }
 
     fn on_cell(&mut self, ui: &AppWindow, index: usize, button: PointerEventButton) {
@@ -69,14 +76,21 @@ impl App {
             PointerEventButton::Right => self.game.cycle_mark(index),
             _ => false,
         };
-        if changed {
-            self.refresh(ui);
+        if !changed {
+            return;
         }
+        // 타이머: 첫 클릭으로 판이 시작되면 돌리고, 끝나면 멈춘다.
+        match self.game.phase() {
+            Phase::Playing => self.stopwatch.start(),
+            Phase::Won | Phase::Lost => self.stopwatch.stop(),
+            Phase::Ready => {}
+        }
+        self.refresh(ui);
     }
 
     fn new_game(&mut self, ui: &AppWindow) {
-        let (cols, rows, mines) = BEGINNER;
-        self.game = Game::new(cols, rows, mines);
+        self.game = Game::new(self.store.config.difficulty);
+        self.stopwatch = Stopwatch::default();
         self.refresh(ui);
     }
 
@@ -94,27 +108,50 @@ impl App {
         ui.set_cols(self.game.cols() as i32);
         ui.set_rows(self.game.rows() as i32);
         ui.set_mines_text(format!("지뢰 {}", self.game.mines_left()).into());
-        let (status, outcome) = match self.game.phase() {
-            Phase::Ready => ("시작 전", 0),
-            Phase::Playing => ("진행 중", 0),
-            Phase::Won => ("승리!", 1),
-            Phase::Lost => ("펑!", 2),
-        };
-        ui.set_status_text(status.into());
-        ui.set_outcome(outcome);
+        ui.set_outcome(match self.game.phase() {
+            Phase::Ready | Phase::Playing => 0,
+            Phase::Won => 1,
+            Phase::Lost => 2,
+        });
+        self.show_time(ui);
     }
 
-    /// 가로 ↔ 세로 전환. 지금 배율(k)은 그대로 두고 창 비율만 바꾼다.
+    fn show_time(&self, ui: &AppWindow) {
+        let text = format_clock(self.stopwatch.elapsed());
+        if ui.get_time_text() != text.as_str() {
+            ui.set_time_text(text.into());
+        }
+    }
+
+    fn base(&self) -> (f32, f32) {
+        base_size(self.store.config.portrait, self.store.config.difficulty)
+    }
+
+    /// 난이도를 바꾸면 새 판을 시작하고, 칸 크기는 그대로 둔 채 창 크기를 바꾼다.
+    fn choose_difficulty(&mut self, ui: &AppWindow, difficulty: Difficulty) {
+        if difficulty == self.store.config.difficulty {
+            return;
+        }
+        self.relayout(ui, self.store.config.portrait, difficulty);
+        self.new_game(ui);
+    }
+
+    /// 가로 ↔ 세로 전환. 칸 크기는 그대로 두고 창 비율만 바꾼다.
     fn toggle_orientation(&mut self, ui: &AppWindow) {
+        self.relayout(ui, !self.store.config.portrait, self.store.config.difficulty);
+    }
+
+    /// 배치나 난이도가 바뀌면 기준 크기가 바뀐다. 지금 배율(= 칸 크기)을 유지한 채 창 크기를 다시 맞춘다.
+    fn relayout(&mut self, ui: &AppWindow, portrait: bool, difficulty: Difficulty) {
         let window = ui.window();
         let logical = window.size().to_logical(window.scale_factor());
-        let old = self.store.config.portrait;
-        let scale = logical.width / base_size(old).0;
-        let portrait = !old;
-        let size = sized(portrait, scale);
+        let scale = logical.width / self.base().0;
 
         self.store.config.portrait = portrait;
-        ui.set_portrait(portrait);
+        self.store.config.difficulty = difficulty;
+        let base = self.base();
+        let size = sized(base, scale);
+        apply_layout(ui, portrait, difficulty, base);
         if let Some(hwnd) = self.hwnd {
             platform::resize_on_screen(hwnd, size);
         }
@@ -137,29 +174,41 @@ impl App {
     }
 }
 
-/// 배치별 기준 크기 (논리 px). ui/app.slint의 base-width/base-height와 같은 값.
-fn base_size(portrait: bool) -> (f32, f32) {
-    if portrait { PORTRAIT_BASE } else { LANDSCAPE_BASE }
+/// 기준 크기 = 배율 1일 때의 창 크기 (논리 px). 배치와 난이도(보드 칸 수)로 정해진다.
+/// 예: 초급 가로 402×324, 초급 세로 300×374, 고급 가로 1074×548
+fn base_size(portrait: bool, difficulty: Difficulty) -> (f32, f32) {
+    let (cols, rows, _) = difficulty.size();
+    let (board_w, board_h) = (cols as f32 * CELL, rows as f32 * CELL);
+    if portrait {
+        (PAD + board_w + PAD, BAR + PAD + PANEL_H + PAD + board_h + PAD)
+    } else {
+        (PAD + PANEL_W + PAD + board_w + PAD, BAR + PAD + board_h + PAD)
+    }
 }
 
-/// 배치별 최소 크기 = 기준 크기 × MIN_SCALE (비율 유지)
-fn min_size(portrait: bool) -> (f32, f32) {
-    let (w, h) = base_size(portrait);
-    (w * MIN_SCALE, h * MIN_SCALE)
+/// 최소 크기 = 기준 크기 × MIN_SCALE (비율 유지)
+fn min_size(base: (f32, f32)) -> (f32, f32) {
+    (base.0 * MIN_SCALE, base.1 * MIN_SCALE)
 }
 
-/// 배율 `scale`(기준 크기 대비)로 창 크기를 구한다. 배율은 최소 크기 ~ 화면 작업 영역 사이로 맞춘다.
-fn sized(portrait: bool, scale: f32) -> (f32, f32) {
-    let (base_w, base_h) = base_size(portrait);
+/// 배율 `scale`로 창 크기를 구한다. 배율은 최소 크기 ~ 화면 작업 영역 사이로 맞춘다.
+fn sized(base: (f32, f32), scale: f32) -> (f32, f32) {
     let (max_w, max_h) = platform::work_area_logical();
-    let scale = scale.min(max_w / base_w).min(max_h / base_h).max(MIN_SCALE);
-    ((base_w * scale).round(), (base_h * scale).round())
+    let scale = scale.min(max_w / base.0).min(max_h / base.1).max(MIN_SCALE);
+    ((base.0 * scale).round(), (base.1 * scale).round())
 }
 
-/// 시작 크기 (논리 px). 비율은 항상 배치의 기준 비율이고, 저장된 크기에서는 배율(폭)만 가져온다.
+/// 시작 크기 (논리 px). 비율은 항상 기준 비율이고, 저장된 크기에서는 배율(폭)만 가져온다.
 /// (저장된 비율이 어긋나 있어도 칸이 찌그러지지 않게)
-fn start_size(portrait: bool, saved: Option<WindowSize>) -> (f32, f32) {
-    sized(portrait, saved.map_or(1.0, |s| s.width / base_size(portrait).0))
+fn start_size(base: (f32, f32), saved: Option<WindowSize>) -> (f32, f32) {
+    sized(base, saved.map_or(1.0, |s| s.width / base.0))
+}
+
+fn apply_layout(ui: &AppWindow, portrait: bool, difficulty: Difficulty, base: (f32, f32)) {
+    ui.set_portrait(portrait);
+    ui.set_difficulty(difficulty.index());
+    ui.set_base_width(base.0);
+    ui.set_base_height(base.1);
 }
 
 fn select_backend(size: (f32, f32), saved_pos: Option<WindowPos>) -> Result<(), slint::PlatformError> {
@@ -185,19 +234,26 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let store = ConfigStore::load_beside_exe();
-    let size = start_size(store.config.portrait, store.config.window);
+    let (portrait, difficulty) = (store.config.portrait, store.config.difficulty);
+    let base = base_size(portrait, difficulty);
+    let size = start_size(base, store.config.window);
     select_backend(size, store.config.position)?;
     let ui = AppWindow::new()?;
-    ui.set_portrait(store.config.portrait);
+    apply_layout(&ui, portrait, difficulty, base);
     ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
     if let Some(problem) = &store.problem {
         ui.set_notice(problem.as_str().into());
     }
 
-    let (cols, rows, mines) = BEGINNER;
     let cells = Rc::new(VecModel::from(Vec::<i32>::new()));
     ui.set_cells(ModelRc::from(cells.clone()));
-    let app = Rc::new(RefCell::new(App { store, hwnd: None, game: Game::new(cols, rows, mines), cells }));
+    let app = Rc::new(RefCell::new(App {
+        store,
+        hwnd: None,
+        game: Game::new(difficulty),
+        stopwatch: Stopwatch::default(),
+        cells,
+    }));
     app.borrow().refresh(&ui);
 
     ui.on_new_game({
@@ -205,6 +261,15 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = ui_weak.upgrade() {
                 app.borrow_mut().new_game(&ui);
+            }
+        }
+    });
+
+    ui.on_difficulty_chosen({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move |index| {
+            if let (Some(ui), Some(difficulty)) = (ui_weak.upgrade(), Difficulty::from_index(index)) {
+                app.borrow_mut().choose_difficulty(&ui, difficulty);
             }
         }
     });
@@ -226,7 +291,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move |kind| {
             let app = app.borrow();
             let Some(hwnd) = app.hwnd else { return };
-            platform::begin_drag(hwnd, kind, min_size(app.store.config.portrait));
+            platform::begin_drag(hwnd, kind, min_size(app.base()));
         }
     });
     chrome.on_toggle_orientation({
@@ -258,4 +323,18 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.show()?;
     slint::run_event_loop()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_sizes_match_layout() {
+        assert_eq!(base_size(false, Difficulty::Beginner), (402.0, 324.0));
+        assert_eq!(base_size(true, Difficulty::Beginner), (300.0, 374.0));
+        assert_eq!(base_size(false, Difficulty::Intermediate), (626.0, 548.0));
+        assert_eq!(base_size(false, Difficulty::Expert), (1074.0, 548.0));
+        assert_eq!(base_size(true, Difficulty::Expert), (972.0, 598.0));
+    }
 }

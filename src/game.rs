@@ -6,6 +6,40 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
+/// 난이도 프리셋. config.toml에는 소문자 이름으로 저장된다 (`difficulty = "expert"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    #[default]
+    Beginner,
+    Intermediate,
+    Expert,
+}
+
+impl Difficulty {
+    const ALL: [Difficulty; 3] = [Difficulty::Beginner, Difficulty::Intermediate, Difficulty::Expert];
+
+    /// (가로 칸 수, 세로 칸 수, 지뢰 수)
+    pub fn size(self) -> (usize, usize, usize) {
+        match self {
+            Difficulty::Beginner => (9, 9, 10),
+            Difficulty::Intermediate => (16, 16, 40),
+            Difficulty::Expert => (30, 16, 99),
+        }
+    }
+
+    /// 화면 쪽 번호 (0 초급, 1 중급, 2 고급)
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|&d| d == self).unwrap_or(0) as i32
+    }
+
+    pub fn from_index(index: i32) -> Option<Self> {
+        usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mark {
     #[default]
@@ -60,7 +94,8 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(cols: usize, rows: usize, mines: usize) -> Self {
+    pub fn new(difficulty: Difficulty) -> Self {
+        let (cols, rows, mines) = difficulty.size();
         Self::with_rng(cols, rows, mines, fastrand::Rng::new())
     }
 
@@ -329,8 +364,20 @@ mod tests {
             assert_eq!(game.phase(), Phase::Won);
         }
         // 지뢰 수가 칸 수 이상이면 (칸 수 - 1)개로 줄인다
-        let game = Game::new(2, 2, 10);
+        let game = Game::with_rng(2, 2, 10, fastrand::Rng::with_seed(0));
         assert_eq!(game.mines_left(), 3);
+    }
+
+    #[test]
+    fn difficulty_presets_and_indices() {
+        for (i, d) in Difficulty::ALL.into_iter().enumerate() {
+            assert_eq!(d.index(), i as i32);
+            assert_eq!(Difficulty::from_index(i as i32), Some(d));
+        }
+        assert_eq!(Difficulty::from_index(3), None);
+        assert_eq!(Difficulty::from_index(-1), None);
+        let game = Game::new(Difficulty::Expert);
+        assert_eq!((game.cols(), game.rows(), game.mines_left()), (30, 16, 99));
     }
 
     #[test]

@@ -10,10 +10,10 @@ export { Chrome, DragKind }
 export component AppWindow inherits Window {
     in property <bool> portrait;
 
-    // 배치별 기준 크기 (src/main.rs의 LANDSCAPE_BASE/PORTRAIT_BASE와 같아야 한다).
+    // 기준 크기 = 배율 1일 때의 창 크기. 배치와 난이도에 따라 src/main.rs의 base_size가 계산해서 넣는다.
     // 창 크기에 비례해 모든 크기가 커지고 작아진다 (k).
-    out property <length> base-width: root.portrait ? 300px : 402px;
-    out property <length> base-height: root.portrait ? 374px : 324px;
+    in property <length> base-width: 402px;
+    in property <length> base-height: 324px;
     // 최소 크기 = 기준 크기 × 0.6 (src/main.rs의 MIN_SCALE)
     out property <length> floor-width: root.base-width * 0.6;
     out property <length> floor-height: root.base-height * 0.6;
@@ -22,13 +22,16 @@ export component AppWindow inherits Window {
     in property <int> rows: 9;
     in property <[int]> cells;
     in property <string> mines-text;
-    in property <string> status-text;
+    in property <string> time-text;
     // 0 진행 전/중, 1 승리, 2 패배
     in property <int> outcome;
+    // 0 초급, 1 중급, 2 고급
+    in property <int> difficulty;
     in property <string> notice;
 
     callback cell-clicked(int, PointerEventButton);
     callback new-game();
+    callback difficulty-chosen(int);
 
     // 숫자 색 (roadmap.md 색상 규칙). 0은 쓰지 않는다.
     pure function number-color(n: int) -> color {
@@ -56,7 +59,8 @@ export component AppWindow inherits Window {
     init => { root.k = root.fit-scale(); }
     changed width => { root.k = root.fit-scale(); }
     changed height => { root.k = root.fit-scale(); }
-    changed portrait => { root.k = root.fit-scale(); }
+    changed base-width => { root.k = root.fit-scale(); }
+    changed base-height => { root.k = root.fit-scale(); }
 
     property <length> bar-h: 24px * root.k;
     property <length> pad: 6px * root.k;
@@ -88,11 +92,25 @@ export component AppWindow inherits Window {
 
         InkText {
             x: 8px * root.k;
-            width: max(0px, orient.x - self.x);
+            width: max(0px, orient.x - 3 * 32px * root.k - 8px * root.k - self.x);
             height: parent.height;
             text: root.notice != "" ? root.notice : root.title;
             text-color: root.notice != "" ? Palette.peach : Palette.subtext0;
             font-size: 12px * root.k;
+        }
+
+        // 난이도 [초급|중급|고급]. 지금 난이도는 강조색, 같은 난이도를 다시 누르면 아무 일도 없음.
+        for name[j] in ["초급", "중급", "고급"]: TitleButton {
+            x: orient.x - 8px * root.k - (3 - j) * 32px * root.k;
+            y: 3px * root.k;
+            width: 32px * root.k;
+            height: parent.height - 2 * self.y;
+            k: root.k;
+            text: name;
+            active: j == root.difficulty;
+            clicked => {
+                root.difficulty-chosen(j);
+            }
         }
 
         orient := TitleButton {
@@ -158,7 +176,7 @@ export component AppWindow inherits Window {
             y: root.portrait ? 0 : 72px * root.k;
             width: parent.slot-w;
             height: root.portrait ? parent.height : 22px * root.k;
-            text: root.status-text;
+            text: root.time-text;
             text-color: root.outcome == 1 ? Palette.green : root.outcome == 2 ? Palette.red : Palette.subtext1;
             font-size: 13px * root.k;
             horizontal-alignment: center;
