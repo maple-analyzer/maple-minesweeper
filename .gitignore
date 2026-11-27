@@ -1,0 +1,23 @@
+# Rust build output
+/target
+**/*.rs.bk
+*.pdb
+
+# 앱이 실행 중 만드는 파일 (개인별 설정 / 진행 중인 판)
+config.toml
+save.toml
+*.toml.tmp
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Claude Code 개인 설정
+.claude/settings.local.json

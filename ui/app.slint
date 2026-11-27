@@ -1,0 +1,195 @@
+import { Palette } from "palette.slint";
+import { Chrome, CloseButton, DragArea, DragKind, Fonts, InkText, TitleButton } from "widgets.slint";
+
+export { Chrome, DragKind }
+
+// 0단계 임시 화면: 진짜 게임 대신 9×9 시험용 칸.
+// 좌클릭 = 열기 (버튼을 놓을 때, 같은 칸 위에서 놓아야 함), 우클릭 = 깃발 → ? → 닫힘 (누르는 즉시).
+// 배치: 가로 = 제목줄 아래 [정보 구역 | 보드], 세로 = 제목줄 아래 정보 구역, 그 아래 보드.
+// 칸 상태 값: 0 닫힘, 1 열림, 2 깃발, 3 물음표
+export component AppWindow inherits Window {
+    in property <bool> portrait;
+
+    // 배치별 기준 크기 (src/main.rs의 LANDSCAPE_BASE/PORTRAIT_BASE와 같아야 한다).
+    // 창 크기에 비례해 모든 크기가 커지고 작아진다 (k).
+    out property <length> base-width: root.portrait ? 300px : 402px;
+    out property <length> base-height: root.portrait ? 374px : 324px;
+    // 최소 크기 = 기준 크기 × 0.6 (src/main.rs의 MIN_SCALE)
+    out property <length> floor-width: root.base-width * 0.6;
+    out property <length> floor-height: root.base-height * 0.6;
+
+    in property <[int]> cells;
+    in property <[string]> info-lines;
+    in property <string> notice;
+
+    callback cell-clicked(int, PointerEventButton);
+
+    title: "지뢰찾기";
+    no-frame: true;
+    always-on-top: true;
+    background: Palette.crust;
+    default-font-family: Fonts.malgun-family;
+    preferred-width: root.base-width;
+    preferred-height: root.base-height;
+    min-width: root.floor-width;
+    min-height: root.floor-height;
+
+    // k를 바인딩으로 두면 (창 크기 → k → 레이아웃 → 창 크기) 루프가 생길 수 있어서 크기가 바뀔 때만 계산한다.
+    property <float> k: 1;
+    property <length> grip: 7px;
+
+    pure function fit-scale() -> float {
+        min(root.width / root.base-width, root.height / root.base-height)
+    }
+    init => { root.k = root.fit-scale(); }
+    changed width => { root.k = root.fit-scale(); }
+    changed height => { root.k = root.fit-scale(); }
+    changed portrait => { root.k = root.fit-scale(); }
+
+    property <length> bar-h: 24px * root.k;
+    property <length> pad: 6px * root.k;
+    property <length> panel-w: 96px * root.k;   // 가로 배치: 정보 구역 폭
+    property <length> panel-h: 44px * root.k;   // 세로 배치: 정보 구역 높이
+    property <int> cols: 9;
+    property <int> rows: 9;
+    // 보드 자리 (가운데 정렬 전). 칸 크기·간격·위치는 모두 물리 픽셀(1phx) 단위로 맞춘다:
+    // 소수점 위치를 그대로 그리면 칸마다 반올림이 달라져서 어떤 틈은 1px, 어떤 틈은 3px이 되고 칸 크기도 들쭉날쭉해진다.
+    property <length> area-x: root.portrait ? root.pad : root.pad + root.panel-w + root.pad;
+    property <length> area-y: root.portrait ? root.bar-h + root.pad + root.panel-h + root.pad : root.bar-h + root.pad;
+    property <length> area-w: root.width - root.area-x - root.pad;
+    property <length> area-h: root.height - root.area-y - root.pad;
+    // 모든 칸이 똑같은 정수 픽셀 크기. 남는 몇 픽셀은 보드 바깥 여백으로 나눠 준다.
+    property <length> cell: floor(min(root.area-w / root.cols, root.area-h / root.rows) / 1phx) * 1phx;
+    property <length> board-x: round((root.area-x + (root.area-w - root.cols * root.cell) / 2) / 1phx) * 1phx;
+    property <length> board-y: round((root.area-y + (root.area-h - root.rows * root.cell) / 2) / 1phx) * 1phx;
+    property <length> gap: max(1phx, round(2px * root.k / 1phx) * 1phx);
+    property <length> gap-lead: floor(root.gap / 2 / 1phx) * 1phx;
+
+    // 맨 아래: 빈 곳 어디를 잡아도 창 이동 (보드 칸 위는 칸이 먼저 받으므로 이동되지 않음)
+    DragArea { }
+
+    // 제목줄
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.bar-h;
+        background: Palette.mantle;
+
+        InkText {
+            x: 8px * root.k;
+            width: max(0px, orient.x - self.x);
+            height: parent.height;
+            text: root.notice != "" ? root.notice : root.title;
+            text-color: root.notice != "" ? Palette.peach : Palette.subtext0;
+            font-size: 12px * root.k;
+        }
+
+        orient := TitleButton {
+            x: close.x - self.width - 2px * root.k;
+            y: 3px * root.k;
+            width: 44px * root.k;
+            height: parent.height - 2 * self.y;
+            k: root.k;
+            text: root.portrait ? "가로로" : "세로로";
+            clicked => {
+                Chrome.toggle-orientation();
+            }
+        }
+
+        close := CloseButton {
+            x: parent.width - self.width;
+            y: 0;
+            width: 34px * root.k;
+            height: parent.height;
+            k: root.k;
+        }
+    }
+
+    // 정보 구역 (둥근 카드). 마우스 이벤트를 받지 않으므로 여기를 잡아도 창이 이동한다.
+    // 가로 배치: 보드 왼쪽에 세로로 길게, 줄을 위에서 아래로. 세로 배치: 보드 위에 가로로 길게, 줄을 왼쪽에서 오른쪽으로.
+    // 보드와의 간격이 항상 같도록 보드 위치를 기준으로 붙인다.
+    info-panel := Rectangle {
+        x: root.portrait ? root.board-x : root.board-x - root.pad - root.panel-w;
+        y: root.portrait ? root.board-y - root.pad - root.panel-h : root.board-y;
+        width: root.portrait ? root.cols * root.cell : root.panel-w;
+        height: root.portrait ? root.panel-h : root.rows * root.cell;
+        border-radius: 8px * root.k;
+        background: Palette.surface0;
+
+        for line[j] in root.info-lines: InkText {
+            x: root.portrait ? j * parent.width / root.info-lines.length : 0;
+            y: root.portrait ? 0 : 12px * root.k + j * 26px * root.k;
+            width: root.portrait ? parent.width / root.info-lines.length : parent.width;
+            height: root.portrait ? parent.height : 22px * root.k;
+            text: line;
+            text-color: Palette.subtext1;
+            font-size: 13px * root.k;
+            horizontal-alignment: center;
+        }
+    }
+
+    // 시험용 칸
+    for state[i] in root.cells: Rectangle {
+        x: root.board-x + mod(i, root.cols) * root.cell + root.gap-lead;
+        y: root.board-y + floor(i / root.cols) * root.cell + root.gap-lead;
+        width: root.cell - root.gap;
+        height: root.cell - root.gap;
+        border-radius: 3px * root.k;
+        // 닫힌 칸을 왼쪽 버튼으로 누르고 있으면 눌린 색. 칸 밖으로 빠지면 원래 색 (= 놓아도 안 열림)
+        background: state == 1 ? Palette.base
+            : state == 2 ? Palette.red
+            : state == 3 ? Palette.yellow
+            : ta.pressed && ta.has-hover ? Palette.surface0
+            : ta.has-hover ? Palette.surface2
+            : Palette.surface1;
+
+        InkText {
+            width: 100%;
+            height: 100%;
+            text: state == 2 ? "F" : state == 3 ? "?" : "";
+            text-color: Palette.crust;
+            font-size: parent.height * 0.55;
+            horizontal-alignment: center;
+        }
+
+        ta := TouchArea {
+            // 왼쪽: 같은 칸 위에서 버튼을 놓았을 때만 (누른 채 칸 밖으로 빠지면 취소)
+            clicked => {
+                root.cell-clicked(i, PointerEventButton.left);
+            }
+            // 오른쪽: 되돌릴 수 있는 표시라서 누르는 즉시
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                    root.cell-clicked(i, e.button);
+                }
+            }
+        }
+    }
+
+    // 맨 위: 네 모서리 크기 조절 손잡이 (항상 비율 유지)
+    DragArea {
+        kind: DragKind.resize-nw;
+        x: 0; y: 0;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nwse-resize;
+    }
+    DragArea {
+        kind: DragKind.resize-ne;
+        x: root.width - root.grip; y: 0;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nesw-resize;
+    }
+    DragArea {
+        kind: DragKind.resize-sw;
+        x: 0; y: root.height - root.grip;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nesw-resize;
+    }
+    DragArea {
+        kind: DragKind.resize-se;
+        x: root.width - root.grip; y: root.height - root.grip;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nwse-resize;
+    }
+}
