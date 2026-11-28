@@ -134,8 +134,17 @@ pub struct ConfigStore {
     pub config: Config,
     /// false면 저장하지 않는다 (읽기 실패한 파일 보호)
     writable: bool,
-    /// 읽기 실패 시 사용자에게 보여줄 짧은 안내
-    pub problem: Option<String>,
+    /// 읽기 실패한 까닭 (있으면 저장하지 않는다). 안내 글은 화면 쪽(main.rs)이 만든다.
+    pub problem: Option<Problem>,
+}
+
+/// 설정 파일을 읽지 못한 까닭
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// 문법 오류. 몇 번째 줄인지 알면 `line` (1부터)
+    Syntax { line: Option<usize> },
+    /// 파일은 있는데 읽을 수 없음 (권한 등)
+    Unreadable,
 }
 
 impl ConfigStore {
@@ -144,21 +153,19 @@ impl ConfigStore {
     }
 
     pub fn load(path: PathBuf) -> Self {
-        let failed = |path, what: &str| Self {
-            path,
-            config: Config::default(),
-            writable: false,
-            problem: Some(format!("{FILE_NAME} {what} · 기본값 사용")),
-        };
+        let failed = |path, problem| Self { path, config: Config::default(), writable: false, problem: Some(problem) };
         match std::fs::read_to_string(&path) {
             Ok(text) => match Config::parse(&text) {
                 Ok(config) => Self { path, config, writable: true, problem: None },
-                Err(_) => failed(path, "오류"),
+                Err(e) => {
+                    let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
+                    failed(path, Problem::Syntax { line })
+                }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Self { path, config: Config::default(), writable: true, problem: None }
             }
-            Err(_) => failed(path, "읽기 실패"),
+            Err(_) => failed(path, Problem::Unreadable),
         }
     }
 
@@ -242,11 +249,11 @@ mod tests {
     fn broken_file_is_never_overwritten() {
         let dir = TestDir::new("config-broken");
         let path = dir.file(FILE_NAME);
-        std::fs::write(&path, "window = [[[").unwrap();
+        std::fs::write(&path, "portrait = true\n\nwindow = [[[").unwrap();
         let store = ConfigStore::load(path.clone());
-        assert!(store.problem.is_some());
+        assert_eq!(store.problem, Some(Problem::Syntax { line: Some(3) }));
         store.save().unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "window = [[[");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "portrait = true\n\nwindow = [[[");
     }
 
     #[test]

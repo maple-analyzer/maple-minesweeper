@@ -39,6 +39,17 @@ export enum Level { beginner, intermediate, expert }
 // 지금 도는 효과 (src/fx.rs의 Kind와 짝)
 export enum FxKind { none, win, lose, deal }
 
+// 보드 위 안내 카드 (결과·설정 오류·저장 실패). 무엇을 띄울지와 글은 Rust가 정한다.
+export enum CardTone { win, lose, warn }
+export struct Card {
+    title: string,
+    line: string,       // 둘째 줄
+    note: string,       // 셋째 줄 (작은 글씨)
+    note2: string,      // 넷째 줄 (작은 글씨, 없으면 카드가 그만큼 낮아짐)
+    strong: bool,       // 셋째 줄 강조 ("새 기록!")
+    tone: CardTone,
+}
+
 // 좌클릭 = 열기/chording (버튼을 놓을 때, 같은 칸 위에서 놓아야 함), 우클릭 = 깃발 → ? → 닫힘 (누르는 즉시).
 // 배치: 가로 = 제목줄 아래 [정보 구역 | 보드], 세로 = 제목줄 아래 정보 구역, 그 아래 보드.
 export component AppWindow inherits Window {
@@ -64,11 +75,10 @@ export component AppWindow inherits Window {
     in property <FxKind> fx-kind;
     in property <float> fx-t;
     in property <[float]> fx-delays;
-    // 판이 끝나면 효과 뒤에 보드 가운데 결과 카드. 누르면 사라진다 (보드를 다시 볼 수 있게).
-    // 제목·시간·최고 기록은 outcome·time-text·best-text에서 바로 만든다.
-    in-out property <bool> card-shown;
-    // 이번 판으로 최고 기록을 깼으면 "새 기록!"
-    in property <bool> card-record;
+    // 보드를 덮는 안내 카드. 떠 있는 동안 보드는 눌리지 않고, 누르면 card-closed (Rust가 다음 카드를 띄움).
+    in property <bool> card-shown;
+    in property <Card> card;
+    callback card-closed();
 
     // 좌클릭(같은 칸 위에서 놓음): 열기 또는 chording
     callback tile-open(int);
@@ -333,12 +343,15 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 결과 카드: 보드를 살짝 어둡게 덮고 가운데에 카드. 보드나 카드 어디를 눌러도 사라진다.
+    // 안내 카드: 보드를 살짝 어둡게 덮고 가운데에 카드. 보드나 카드 어디를 눌러도 닫힌다
+    // (덮개가 클릭을 받으므로 카드가 떠 있는 동안 칸은 눌리지 않는다).
     // 보이지 않을 때는 아예 만들지 않아서 보드 클릭을 막지 않는다.
     if root.card-shown: Rectangle {
         property <length> board-w: root.cols * root.cell;
         property <length> board-h: root.rows * root.cell;
-        property <color> accent: root.outcome == Outcome.won ? Palette.green : Palette.red;
+        property <color> accent: root.card.tone == CardTone.win ? Palette.green
+            : root.card.tone == CardTone.lose ? Palette.red
+            : Palette.yellow;
 
         x: root.board-x;
         y: root.board-y;
@@ -349,13 +362,14 @@ export component AppWindow inherits Window {
 
         TouchArea {
             clicked => {
-                root.card-shown = false;
+                root.card-closed();
             }
         }
 
         Rectangle {
-            width: min(parent.board-w - 16px * root.k, 170px * root.k);
-            height: min(parent.board-h - 16px * root.k, 92px * root.k);
+            // 안내(warn) 카드는 글이 길어서 조금 넓게
+            width: min(parent.board-w - 16px * root.k, (root.card.tone == CardTone.warn ? 220px : 170px) * root.k);
+            height: min(parent.board-h - 16px * root.k, (root.card.note2 == "" ? 92px : 108px) * root.k);
             border-radius: 10px * root.k;
             border-width: root.thin;
             border-color: parent.accent;
@@ -365,7 +379,7 @@ export component AppWindow inherits Window {
                 y: 8px * root.k;
                 width: 100%;
                 height: 32px * root.k;
-                text: root.outcome == Outcome.won ? "승리!" : "펑!";
+                text: root.card.title;
                 text-color: parent.border-color;
                 font-size: 22px * root.k;
                 font-weight: 700;
@@ -375,8 +389,7 @@ export component AppWindow inherits Window {
                 y: 42px * root.k;
                 width: 100%;
                 height: 20px * root.k;
-                // 판이 끝나면 타이머가 멈춰 있으므로 정보 구역의 시간과 같다
-                text: "시간 " + root.time-text;
+                text: root.card.line;
                 text-color: Palette.text;
                 font-size: 13px * root.k;
                 horizontal-alignment: center;
@@ -385,10 +398,19 @@ export component AppWindow inherits Window {
                 y: 63px * root.k;
                 width: 100%;
                 height: 18px * root.k;
-                text: root.card-record ? "새 기록!" : root.best-text;
-                text-color: root.card-record ? Palette.peach : Palette.overlay1;
+                text: root.card.note;
+                text-color: root.card.strong ? Palette.peach : Palette.overlay1;
                 font-size: 11px * root.k;
-                font-weight: root.card-record ? 700 : 400;
+                font-weight: root.card.strong ? 700 : 400;
+                horizontal-alignment: center;
+            }
+            if root.card.note2 != "": InkText {
+                y: 80px * root.k;
+                width: 100%;
+                height: 18px * root.k;
+                text: root.card.note2;
+                text-color: Palette.overlay1;
+                font-size: 11px * root.k;
                 horizontal-alignment: center;
             }
         }
