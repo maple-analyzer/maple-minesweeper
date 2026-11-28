@@ -53,7 +53,7 @@ fn tiny_board_still_keeps_first_click_safe() {
 
 #[test]
 fn difficulty_presets() {
-    let game = Game::new(Difficulty::Expert);
+    let game = Game::new(Difficulty::Expert, false);
     assert_eq!((game.cols(), game.rows(), game.mines_left()), (30, 16, 99));
 }
 
@@ -237,7 +237,7 @@ fn snapshot_round_trip_resumes_the_same_board() {
     let board = game.snapshot();
     assert_eq!(board.len(), 9);
 
-    let restored = Game::restore(Difficulty::Beginner, &board).expect("restorable");
+    let restored = Game::restore(Difficulty::Beginner, &board, false).expect("restorable");
     assert_eq!(restored.phase(), Phase::Playing);
     assert_eq!(restored.mines_left(), game.mines_left());
     assert_eq!(restored.closed_safe, game.closed_safe);
@@ -254,12 +254,12 @@ fn restore_rejects_boards_that_do_not_fit() {
     game.open(0);
     let board = game.snapshot();
     // 다른 난이도
-    assert!(Game::restore(Difficulty::Intermediate, &board).is_none());
+    assert!(Game::restore(Difficulty::Intermediate, &board, false).is_none());
     // 줄이 모자람 / 줄 길이가 다름 / 모르는 글자 / 지뢰 수가 다름
-    assert!(Game::restore(Difficulty::Beginner, &board[1..]).is_none());
+    assert!(Game::restore(Difficulty::Beginner, &board[1..], false).is_none());
     let mut bad = board.clone();
     bad[0].push('.');
-    assert!(Game::restore(Difficulty::Beginner, &bad).is_none());
+    assert!(Game::restore(Difficulty::Beginner, &bad, false).is_none());
     // 첫 번째 닫힌 안전 칸('.')을 다른 글자로
     let replace_first_dot = |with: &str| {
         let mut b = board.clone();
@@ -267,11 +267,11 @@ fn restore_rejects_boards_that_do_not_fit() {
         b[r] = b[r].replacen('.', with, 1);
         b
     };
-    assert!(Game::restore(Difficulty::Beginner, &replace_first_dot("x")).is_none());
-    assert!(Game::restore(Difficulty::Beginner, &replace_first_dot("*")).is_none());
+    assert!(Game::restore(Difficulty::Beginner, &replace_first_dot("x"), false).is_none());
+    assert!(Game::restore(Difficulty::Beginner, &replace_first_dot("*"), false).is_none());
     // 아무것도 안 연 판
     let untouched: Vec<String> = board.iter().map(|r| r.replace('o', ".")).collect();
-    assert!(Game::restore(Difficulty::Beginner, &untouched).is_none());
+    assert!(Game::restore(Difficulty::Beginner, &untouched, false).is_none());
 }
 
 #[test]
@@ -282,4 +282,16 @@ fn neighbors_at_edges() {
     assert_eq!(corner, vec![1, 3, 4]);
     assert_eq!(game.neighbors(4).count(), 8);
     assert_eq!(game.neighbors(5).count(), 5);
+}
+
+#[test]
+fn no_guess_game_can_be_solved_without_guessing() {
+    for seed in 0..10 {
+        let mut game = Game { no_guess: true, ..Game::with_rng(30, 16, 99, fastrand::Rng::with_seed(seed)) };
+        let first = 8 * 30 + 15;
+        assert!(game.open(first));
+        let mines: Vec<usize> = (0..game.len()).filter(|&i| game.cells[i].mine).collect();
+        assert_eq!(mines.len(), 99);
+        assert!(super::layout::solvable(30, 16, &mines, first), "seed {seed}");
+    }
 }

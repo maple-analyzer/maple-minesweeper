@@ -169,7 +169,7 @@ impl App {
             Phase::Won => {
                 self.stopwatch.stop();
                 let difficulty = self.store.config.difficulty;
-                let record = self.store.config.best_ms.record(difficulty, self.stopwatch.elapsed());
+                let record = self.store.config.best_mut(self.game.no_guess()).record(difficulty, self.stopwatch.elapsed());
                 if record {
                     self.save_config(ui);
                 }
@@ -207,7 +207,7 @@ impl App {
 
     /// 새 판: 떠 있던 카드도 모두 치운다 (저장 문제는 제목줄 "저장 안 됨"이 계속 알려 준다)
     fn new_game(&mut self, ui: &AppWindow) {
-        self.game = Game::new(self.store.config.difficulty);
+        self.game = Game::new(self.store.config.difficulty, self.store.config.no_guess);
         self.stopwatch = Stopwatch::default();
         self.cards.clear();
         self.result_card = None;
@@ -219,7 +219,7 @@ impl App {
 
     /// 결과 카드: 승리면 시간과 새 기록/최고 기록, 패배면 시간과 최고 기록
     fn result_card_of(&self, won: bool, record: bool) -> Card {
-        let best = self.store.config.best_ms.get(self.store.config.difficulty);
+        let best = self.store.config.best(self.game.no_guess()).get(self.store.config.difficulty);
         Card {
             title: if won { "승리!" } else { "펑!" }.into(),
             line: format!("시간 {}", format_clock(self.stopwatch.elapsed())).into(),
@@ -357,7 +357,8 @@ impl App {
         ui.set_rows(self.game.rows() as i32);
         ui.set_mines_text(format!("지뢰 {}", self.game.mines_left()).into());
         ui.set_outcome(outcome_of(self.game.phase()));
-        ui.set_best_text(best_text(self.store.config.best_ms.get(self.store.config.difficulty)).into());
+        let best = self.store.config.best(self.game.no_guess()).get(self.store.config.difficulty);
+        ui.set_best_text(best_text(best).into());
         self.show_time(ui);
     }
 
@@ -533,7 +534,7 @@ fn main() -> Result<(), slint::PlatformError> {
             store.config.difficulty = difficulty;
             (game, Stopwatch::resumed(elapsed))
         }
-        None => (Game::new(store.config.difficulty), Stopwatch::default()),
+        None => (Game::new(store.config.difficulty, store.config.no_guess), Stopwatch::default()),
     };
     let (portrait, difficulty) = (store.config.portrait, store.config.difficulty);
     let base = base_size(portrait, difficulty);

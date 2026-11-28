@@ -3,8 +3,6 @@
 //! 찍기 없는 판(`no_guess`)은 첫 클릭 순간에 이 안에서 가상으로 풀어 보고 고쳐서 만든다.
 //! 화면에 보여 주기 전에 끝나므로 사용자가 본 숫자는 바뀌지 않는다.
 
-// 분석을 마치고 앱에 연결하기 전까지는 앱 빌드에서 쓰이지 않는다
-#![cfg_attr(not(test), allow(dead_code))]
 
 use super::neighbors;
 use super::solver::{ENUM_BUDGET, Known, Solver};
@@ -61,6 +59,8 @@ pub fn play(cols: usize, rows: usize, mine: &[bool], first: usize, budget: usize
     }
 }
 
+/// 테스트용: 기본 한도로 찍기 없이 풀리는가
+#[cfg(test)]
 pub fn solvable(cols: usize, rows: usize, mine_at: &[usize], first: usize) -> bool {
     play(cols, rows, &to_mask(cols * rows, mine_at), first, ENUM_BUDGET).solved
 }

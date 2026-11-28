@@ -19,8 +19,12 @@ pub struct Config {
     pub portrait: bool,
     /// 마지막 난이도
     pub difficulty: Difficulty,
-    /// 난이도별 최고 기록 (밀리초)
+    /// true면 찍지 않고 풀 수 있는 판만 낸다 (첫 클릭 때 풀이기로 확인). false면 그냥 무작위
+    pub no_guess: bool,
+    /// 난이도별 최고 기록 (밀리초). 무작위 판
     pub best_ms: BestTimes,
+    /// 찍기 없는 판의 최고 기록 (무작위 판과 따로 센다)
+    pub best_ms_no_guess: BestTimes,
     /// 마지막 창 배율 (1 = 기준 크기). 창 비율은 난이도·배치로 정해지므로 배율 하나면 크기가 정해진다.
     /// 없으면 1. 최소 배율·화면 크기에 맞추는 건 켤 때 main.rs가 한다.
     pub scale: Option<f32>,
@@ -39,7 +43,9 @@ impl Default for Config {
         Self {
             portrait: false,
             difficulty: Difficulty::default(),
+            no_guess: true,
             best_ms: BestTimes::default(),
+            best_ms_no_guess: BestTimes::default(),
             scale: None,
             legacy_window: None,
             position: None,
@@ -120,8 +126,18 @@ impl Config {
         self.legacy_window = self.legacy_window.filter(|w| w.width.is_finite() && w.width > 0.0 && w.width < 20_000.0);
         self.position = self.position.and_then(WindowPos::sanitized);
         self.best_ms = self.best_ms.sanitized();
+        self.best_ms_no_guess = self.best_ms_no_guess.sanitized();
         self.volume = self.volume.clamp(0, 100);
         self
+    }
+
+    /// 판 종류(찍기 없는 판인지)에 맞는 최고 기록
+    pub fn best(&self, no_guess: bool) -> BestTimes {
+        if no_guess { self.best_ms_no_guess } else { self.best_ms }
+    }
+
+    pub fn best_mut(&mut self, no_guess: bool) -> &mut BestTimes {
+        if no_guess { &mut self.best_ms_no_guess } else { &mut self.best_ms }
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
@@ -281,6 +297,11 @@ mod tests {
         let c = Config::parse("portrait = true").unwrap();
         assert_eq!(c.best_ms, BestTimes::default());
         assert_eq!(c.volume, 100);
+        // 찍기 없는 판은 예전 파일에서도 켜진 채로 시작하고, 예전 기록은 무작위 판 기록으로 남는다
+        let c = Config::parse("[best_ms]\nexpert = 99000").unwrap();
+        assert!(c.no_guess);
+        assert_eq!(c.best(false).get(Difficulty::Expert), Some(Duration::from_secs(99)));
+        assert_eq!(c.best(true).get(Difficulty::Expert), None);
         assert_eq!(Config::parse("volume = 0").unwrap().volume, 0);
         assert_eq!(Config::parse("volume = 250").unwrap().volume, 100);
         assert_eq!(Config::parse("volume = -5").unwrap().volume, 0);

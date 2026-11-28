@@ -84,13 +84,15 @@ pub struct Game {
     phase: Phase,
     /// 아직 안 열린 '지뢰 아닌 칸' 수. 0이 되면 승리.
     closed_safe: usize,
+    /// 찍지 않고 풀 수 있는 판으로 만드는가 (첫 클릭 때). 기록을 어느 쪽에 남길지도 이걸로 정한다.
+    no_guess: bool,
     rng: fastrand::Rng,
 }
 
 impl Game {
-    pub fn new(difficulty: Difficulty) -> Self {
+    pub fn new(difficulty: Difficulty, no_guess: bool) -> Self {
         let (cols, rows, mines) = difficulty.size();
-        Self::with_rng(cols, rows, mines, fastrand::Rng::new())
+        Self { no_guess, ..Self::with_rng(cols, rows, mines, fastrand::Rng::new()) }
     }
 
     fn with_rng(cols: usize, rows: usize, mines: usize, rng: fastrand::Rng) -> Self {
@@ -106,8 +108,13 @@ impl Game {
             cells: vec![Cell::default(); total],
             phase: Phase::Ready,
             closed_safe: total - mines,
+            no_guess: false,
             rng,
         }
+    }
+
+    pub fn no_guess(&self) -> bool {
+        self.no_guess
     }
 
     pub fn cols(&self) -> usize {
@@ -203,9 +210,15 @@ impl Game {
     }
 
     /// 첫 클릭 칸과 주변 8칸을 비우고 지뢰를 놓는다.
+    /// 찍기 없는 판이면 화면에 보여 주기 전에 여기서 가상으로 풀어 보고 고쳐서 판을 확정한다 (고급도 몇 ms).
     fn place_mines(&mut self, first: usize) {
-        let mines = layout::random(self.cols, self.rows, self.mines, first, &mut self.rng);
-        self.set_mines(&mines);
+        let (cols, rows, mines) = (self.cols, self.rows, self.mines);
+        let layout = if self.no_guess {
+            layout::no_guess(cols, rows, mines, first, &mut self.rng, layout::Limits::DEFAULT).0
+        } else {
+            layout::random(cols, rows, mines, first, &mut self.rng)
+        };
+        self.set_mines(&layout);
     }
 
     fn set_mines(&mut self, mines: &[usize]) {
@@ -298,7 +311,7 @@ impl Game {
     }
 
     /// `snapshot`으로 저장한 판을 되살린다. 난이도와 맞지 않거나 이어 할 수 없는 판이면 None.
-    pub fn restore(difficulty: Difficulty, board: &[String]) -> Option<Self> {
+    pub fn restore(difficulty: Difficulty, board: &[String], no_guess: bool) -> Option<Self> {
         let (cols, rows, mines) = difficulty.size();
         if board.len() != rows || board.iter().any(|row| row.chars().count() != cols) {
             return None;
@@ -308,7 +321,7 @@ impl Game {
         if mine_at.len() != mines || codes.iter().any(|c| !".*fFqQo".contains(*c)) {
             return None;
         }
-        let mut game = Self::with_rng(cols, rows, mines, fastrand::Rng::new());
+        let mut game = Self { no_guess, ..Self::with_rng(cols, rows, mines, fastrand::Rng::new()) };
         game.set_mines(&mine_at);
         for (cell, code) in game.cells.iter_mut().zip(&codes) {
             match code {

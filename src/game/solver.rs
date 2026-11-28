@@ -12,8 +12,6 @@
 //! 3번은 최악에 경우의 수가 폭발하므로 `budget`(따져 본 경우의 수)을 넘으면 그 회차는 아무것도
 //! 확정하지 않는다. 덜 세고 결론을 내면 안전하지 않은 칸을 안전하다고 할 수 있어서다.
 
-// 분석을 마치고 앱에 연결하기 전까지는 앱 빌드에서 쓰이지 않는다
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::VecDeque;
 
@@ -50,6 +48,7 @@ struct Constraint {
 }
 
 impl Solver {
+    #[cfg(test)]
     pub fn new(cols: usize, rows: usize, mines: usize) -> Self {
         Self::with_budget(cols, rows, mines, ENUM_BUDGET)
     }
