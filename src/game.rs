@@ -302,6 +302,54 @@ impl Game {
         self.phase = Phase::Lost;
     }
 
+    /// 진행 중인 판을 행마다 한 줄 글자로 (save.toml용). 대문자 = 지뢰.
+    /// `.`/`*` 닫힘, `f`/`F` 깃발, `q`/`Q` 물음표, `o` 열림
+    pub fn snapshot(&self) -> Vec<String> {
+        self.cells
+            .chunks(self.cols)
+            .map(|row| {
+                row.iter()
+                    .map(|c| match (c.open, c.mark, c.mine) {
+                        (true, _, _) => 'o',
+                        (false, Mark::None, false) => '.',
+                        (false, Mark::None, true) => '*',
+                        (false, Mark::Flag, false) => 'f',
+                        (false, Mark::Flag, true) => 'F',
+                        (false, Mark::Question, false) => 'q',
+                        (false, Mark::Question, true) => 'Q',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// `snapshot`으로 저장한 판을 되살린다. 난이도와 맞지 않거나 이어 할 수 없는 판이면 None.
+    pub fn restore(difficulty: Difficulty, board: &[String]) -> Option<Self> {
+        let (cols, rows, mines) = difficulty.size();
+        if board.len() != rows || board.iter().any(|row| row.chars().count() != cols) {
+            return None;
+        }
+        let codes: Vec<char> = board.iter().flat_map(|row| row.chars()).collect();
+        let mine_at: Vec<usize> = (0..codes.len()).filter(|&i| matches!(codes[i], '*' | 'F' | 'Q')).collect();
+        if mine_at.len() != mines || codes.iter().any(|c| !".*fFqQo".contains(*c)) {
+            return None;
+        }
+        let mut game = Self::with_rng(cols, rows, mines, fastrand::Rng::new());
+        game.set_mines(&mine_at);
+        for (cell, code) in game.cells.iter_mut().zip(&codes) {
+            match code {
+                'o' => cell.open = true,
+                'f' | 'F' => cell.mark = Mark::Flag,
+                'q' | 'Q' => cell.mark = Mark::Question,
+                _ => {}
+            }
+        }
+        let opened = game.cells.iter().filter(|c| c.open).count();
+        game.closed_safe -= opened;
+        // 하나도 안 연 판(지뢰 배치 전)이나 이미 다 푼 판은 이어 할 게 없다
+        (opened > 0 && game.closed_safe > 0).then_some(game)
+    }
+
     /// 지뢰 아닌 칸을 모두 열면 승리. 남은 지뢰에는 깃발을 꽂아 준다.
     fn check_win(&mut self) {
         if self.closed_safe == 0 {
@@ -547,6 +595,54 @@ mod tests {
         assert_eq!(game.view(1), CellView::Flag);
         assert_eq!(game.mines_left(), 0);
         assert!(!game.open(1));
+    }
+
+    #[test]
+    fn snapshot_round_trip_resumes_the_same_board() {
+        let mut game = Game::with_rng(9, 9, 10, fastrand::Rng::with_seed(7));
+        game.open(40);
+        let closed: Vec<usize> = (0..81).filter(|&i| game.view(i) == CellView::Closed).collect();
+        game.cycle_mark(closed[0]);
+        game.cycle_mark(closed[1]);
+        game.cycle_mark(closed[1]);
+        let board = game.snapshot();
+        assert_eq!(board.len(), 9);
+
+        let restored = Game::restore(Difficulty::Beginner, &board).expect("restorable");
+        assert_eq!(restored.phase(), Phase::Playing);
+        assert_eq!(restored.mines_left(), game.mines_left());
+        assert_eq!(restored.closed_safe, game.closed_safe);
+        for i in 0..81 {
+            assert_eq!(restored.view(i), game.view(i), "cell {i}");
+            assert_eq!(restored.cells[i].mine, game.cells[i].mine);
+        }
+        assert_eq!(restored.snapshot(), board);
+    }
+
+    #[test]
+    fn restore_rejects_boards_that_do_not_fit() {
+        let mut game = Game::with_rng(9, 9, 10, fastrand::Rng::with_seed(3));
+        game.open(0);
+        let board = game.snapshot();
+        // 다른 난이도
+        assert!(Game::restore(Difficulty::Intermediate, &board).is_none());
+        // 줄이 모자람 / 줄 길이가 다름 / 모르는 글자 / 지뢰 수가 다름
+        assert!(Game::restore(Difficulty::Beginner, &board[1..]).is_none());
+        let mut bad = board.clone();
+        bad[0].push('.');
+        assert!(Game::restore(Difficulty::Beginner, &bad).is_none());
+        // 첫 번째 닫힌 안전 칸('.')을 다른 글자로
+        let replace_first_dot = |with: &str| {
+            let mut b = board.clone();
+            let r = b.iter().position(|row| row.contains('.')).expect("a closed safe cell");
+            b[r] = b[r].replacen('.', with, 1);
+            b
+        };
+        assert!(Game::restore(Difficulty::Beginner, &replace_first_dot("x")).is_none());
+        assert!(Game::restore(Difficulty::Beginner, &replace_first_dot("*")).is_none());
+        // 아무것도 안 연 판
+        let untouched: Vec<String> = board.iter().map(|r| r.replace('o', ".")).collect();
+        assert!(Game::restore(Difficulty::Beginner, &untouched).is_none());
     }
 
     #[test]

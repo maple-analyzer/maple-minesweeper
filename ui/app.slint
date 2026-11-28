@@ -23,6 +23,7 @@ export component AppWindow inherits Window {
     in property <[int]> cells;
     in property <string> mines-text;
     in property <string> time-text;
+    in property <string> best-text;
     // 0 진행 전/중, 1 승리, 2 패배
     in property <int> outcome;
     // 0 초급, 1 중급, 2 고급
@@ -173,12 +174,24 @@ export component AppWindow inherits Window {
 
         InkText {
             x: root.portrait ? 2 * parent.slot-w : 0;
-            y: root.portrait ? 0 : 72px * root.k;
+            // 세로 배치에서는 시간과 최고 기록을 한 칸에 위아래로
+            y: root.portrait ? 3px * root.k : 72px * root.k;
             width: parent.slot-w;
-            height: root.portrait ? parent.height : 22px * root.k;
+            height: 22px * root.k;
             text: root.time-text;
             text-color: root.outcome == 1 ? Palette.green : root.outcome == 2 ? Palette.red : Palette.subtext1;
             font-size: 13px * root.k;
+            horizontal-alignment: center;
+        }
+
+        InkText {
+            x: root.portrait ? 2 * parent.slot-w : 0;
+            y: root.portrait ? 24px * root.k : 94px * root.k;
+            width: parent.slot-w;
+            height: 16px * root.k;
+            text: root.best-text;
+            text-color: Palette.overlay1;
+            font-size: 10px * root.k;
             horizontal-alignment: center;
         }
     }

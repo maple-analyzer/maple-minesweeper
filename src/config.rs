@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::game::Difficulty;
 
@@ -13,17 +14,75 @@ pub const FILE_NAME: &str = "config.toml";
 /// 저장된 창 크기의 하한 (논리 px). 실제 최소 크기는 배치(가로/세로)마다 main.rs에서 정한다.
 pub const MIN_WINDOW: (f32, f32) = (150.0, 150.0);
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// true면 세로 배치 (정보 구역이 보드 위), false면 가로 배치 (정보 구역이 보드 왼쪽)
     pub portrait: bool,
     /// 마지막 난이도
     pub difficulty: Difficulty,
+    /// 난이도별 최고 기록 (밀리초)
+    pub best_ms: BestTimes,
     /// 마지막 창 크기 (논리 px). 없으면 기본 크기.
     pub window: Option<WindowSize>,
     /// 마지막 창 위치 (화면 물리 px, 창 왼쪽 위). 없으면 화면 오른쪽 아래.
     pub position: Option<WindowPos>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            portrait: false,
+            difficulty: Difficulty::default(),
+            best_ms: BestTimes::default(),
+            window: None,
+            position: None,
+        }
+    }
+}
+
+/// 난이도별 가장 빠른 승리 시간 (밀리초). 아직 이긴 적이 없으면 비어 있다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BestTimes {
+    pub beginner: Option<u64>,
+    pub intermediate: Option<u64>,
+    pub expert: Option<u64>,
+}
+
+impl BestTimes {
+    fn slot(&mut self, difficulty: Difficulty) -> &mut Option<u64> {
+        match difficulty {
+            Difficulty::Beginner => &mut self.beginner,
+            Difficulty::Intermediate => &mut self.intermediate,
+            Difficulty::Expert => &mut self.expert,
+        }
+    }
+
+    pub fn get(mut self, difficulty: Difficulty) -> Option<Duration> {
+        self.slot(difficulty).map(Duration::from_millis)
+    }
+
+    /// 기록을 깼으면 새 기록으로 바꾸고 true.
+    pub fn record(&mut self, difficulty: Difficulty, time: Duration) -> bool {
+        let ms = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        let slot = self.slot(difficulty);
+        if slot.is_none_or(|best| ms < best) {
+            *slot = Some(ms);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 0 같은 말이 안 되는 기록은 버린다.
+    fn sanitized(mut self) -> Self {
+        for d in [Difficulty::Beginner, Difficulty::Intermediate, Difficulty::Expert] {
+            let slot = self.slot(d);
+            *slot = slot.filter(|&ms| ms > 0);
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +124,7 @@ impl Config {
     fn normalized(mut self) -> Self {
         self.window = self.window.and_then(WindowSize::sanitized);
         self.position = self.position.and_then(WindowPos::sanitized);
+        self.best_ms = self.best_ms.sanitized();
         self
     }
 
@@ -84,11 +144,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn load_beside_exe() -> Self {
-        let dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self::load(dir.join(FILE_NAME))
+        Self::load(beside_exe(FILE_NAME))
     }
 
     pub fn load(path: PathBuf) -> Self {
@@ -116,10 +172,24 @@ impl ConfigStore {
             return Ok(());
         }
         let text = toml::to_string_pretty(&self.config).map_err(std::io::Error::other)?;
-        let tmp = self.path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &self.path)
+        write_atomic(&self.path, &text)
     }
+}
+
+/// 실행 파일과 같은 폴더의 파일 경로
+pub fn beside_exe(name: &str) -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(name)
+}
+
+/// 임시 파일에 쓴 뒤 교체해서, 도중에 꺼져도 파일이 깨지지 않게 한다.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -147,6 +217,7 @@ mod tests {
         store.config.position = Some(WindowPos { x: -1200, y: 300 });
         store.config.portrait = true;
         store.config.difficulty = Difficulty::Expert;
+        store.config.best_ms.record(Difficulty::Intermediate, Duration::from_millis(83_412));
         store.save().unwrap();
         assert_eq!(ConfigStore::load(path).config, store.config);
     }
@@ -168,5 +239,25 @@ mod tests {
         assert_eq!(c.position, None);
         let c = Config::parse("window = { width = 10.0, height = 900.0 }").unwrap();
         assert_eq!(c.window, WindowSize::new(MIN_WINDOW.0, 900.0));
+        let c = Config::parse("[best_ms]\nbeginner = 0\nexpert = 99000").unwrap();
+        assert_eq!(c.best_ms.get(Difficulty::Beginner), None);
+        assert_eq!(c.best_ms.get(Difficulty::Expert), Some(Duration::from_secs(99)));
+    }
+
+    #[test]
+    fn old_file_without_new_fields_loads() {
+        let c = Config::parse("portrait = true").unwrap();
+        assert_eq!(c.best_ms, BestTimes::default());
+    }
+
+    #[test]
+    fn best_time_only_improves() {
+        let mut best = BestTimes::default();
+        assert!(best.record(Difficulty::Beginner, Duration::from_millis(50_000)));
+        assert!(!best.record(Difficulty::Beginner, Duration::from_millis(50_000)));
+        assert!(!best.record(Difficulty::Beginner, Duration::from_millis(60_000)));
+        assert!(best.record(Difficulty::Beginner, Duration::from_millis(49_999)));
+        assert_eq!(best.get(Difficulty::Beginner), Some(Duration::from_millis(49_999)));
+        assert_eq!(best.get(Difficulty::Expert), None);
     }
 }

@@ -12,6 +12,11 @@ pub struct Stopwatch {
 }
 
 impl Stopwatch {
+    /// 저장해 둔 시간부터 이어서 (멈춘 상태로 시작)
+    pub fn resumed(banked: Duration) -> Self {
+        Self { banked, since: None }
+    }
+
     pub fn start(&mut self) {
         self.start_at(Instant::now());
     }
