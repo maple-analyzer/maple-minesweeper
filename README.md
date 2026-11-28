@@ -13,7 +13,7 @@
 
 ## 받기와 실행
 
-1. [Releases](https://github.com/GiBeomGood/maple-minesweeper/releases/latest)에서 `minesweeper.exe`를 받아요.
+1. [Releases](https://github.com/maple-analyzer/maple-minesweeper/releases/latest)에서 `minesweeper.exe`를 받아요.
 2. 원하는 폴더에 두고 실행하면 끝이에요. 설치는 필요 없어요.
 
 - 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있어요. 서명하지 않은 exe라서 그래요. **추가 정보 → 실행**을 누르면 돼요.
