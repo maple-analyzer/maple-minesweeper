@@ -2,16 +2,18 @@
 
 mod clock;
 mod config;
+mod fx;
 mod game;
 mod platform;
 mod save;
+mod sound;
 mod tray;
 
 slint::include_modules!();
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::winit_030::winit;
 use slint::platform::PointerEventButton;
@@ -35,6 +37,8 @@ const CELL: f32 = 32.0;
 /// 최소 크기 = 기준 크기의 이 배율
 const MIN_SCALE: f32 = 0.6;
 const TICK: Duration = Duration::from_millis(100);
+/// 효과가 도는 동안만 쓰는 프레임 간격 (효과가 끝나면 타이머를 멈춘다)
+const FRAME: Duration = Duration::from_millis(16);
 
 /// 칸 모습 → ui/app.slint의 칸 값
 fn cell_code(view: CellView) -> i32 {
@@ -56,6 +60,19 @@ struct App {
     game: Game,
     stopwatch: Stopwatch,
     cells: Rc<VecModel<i32>>,
+    /// 칸마다 효과 시작 시각 (ui/app.slint의 fx-delays)
+    fx_delays: Rc<VecModel<f32>>,
+    /// 지금 도는 효과. 없으면 프레임 타이머도 멈춰 있다.
+    fx: Option<Effect>,
+    fx_timer: Timer,
+}
+
+struct Effect {
+    start: Instant,
+    end_ms: f32,
+    delays: Vec<f32>,
+    /// 아직 화면에 바뀐 모습을 보여 주지 않고 있는 칸 (패배: 차례가 오면 공개되는 지뢰·틀린 깃발)
+    held: Vec<bool>,
 }
 
 impl App {
@@ -83,16 +100,37 @@ impl App {
             return;
         }
         // 타이머: 첫 클릭으로 판이 시작되면(또는 이어 하던 판을 다시 누르면) 돌리고, 끝나면 멈춘다.
+        let (cols, rows) = (self.game.cols(), self.game.rows());
         match self.game.phase() {
             Phase::Playing => self.stopwatch.start(),
             Phase::Won => {
                 self.stopwatch.stop();
                 let difficulty = self.store.config.difficulty;
-                if self.store.config.best_ms.record(difficulty, self.stopwatch.elapsed()) {
+                let record = self.store.config.best_ms.record(difficulty, self.stopwatch.elapsed());
+                if record {
                     let _ = self.store.save();
                 }
+                self.prepare_card(ui, true, record);
+                self.start_fx(ui, fx::win(cols, rows, index), Vec::new());
+                sound::play_win(self.store.config.volume);
             }
-            Phase::Lost => self.stopwatch.stop(),
+            Phase::Lost => {
+                self.stopwatch.stop();
+                let views: Vec<CellView> = (0..self.game.len()).map(|i| self.game.view(i)).collect();
+                let pick = |f: fn(&CellView) -> bool| (0..views.len()).filter(|&i| f(&views[i])).collect::<Vec<_>>();
+                let exploded = pick(|v| *v == CellView::Exploded);
+                let revealed = pick(|v| matches!(v, CellView::Mine | CellView::WrongFlag));
+                let mut held = vec![false; views.len()];
+                for &i in &revealed {
+                    held[i] = true;
+                }
+                let plan = fx::lose(cols, rows, &exploded);
+                // 빨간 고리가 지뢰에 닿는 시각마다 펑 (틀린 깃발은 지뢰가 아니라 소리 없음)
+                let hits: Vec<f32> = pick(|v| *v == CellView::Mine).iter().map(|&i| plan.delays[i]).collect();
+                self.prepare_card(ui, false, false);
+                self.start_fx(ui, plan, held);
+                sound::play_lose(self.store.config.volume, &hits);
+            }
             Phase::Ready => {}
         }
         self.save_progress();
@@ -102,11 +140,61 @@ impl App {
     fn new_game(&mut self, ui: &AppWindow) {
         self.game = Game::new(self.store.config.difficulty);
         self.stopwatch = Stopwatch::default();
+        ui.set_card_shown(false);
+        self.start_fx(ui, fx::deal(self.game.cols(), self.game.rows()), Vec::new());
         self.save_progress();
         self.refresh(ui);
     }
 
-    /// 진행 중인 판은 save.toml에 남기고, 아니면(시작 전·끝남) 지운다.
+    /// 결과 카드 글자를 채운다. 카드는 효과가 끝난 뒤에 보인다.
+    fn prepare_card(&self, ui: &AppWindow, won: bool, record: bool) {
+        ui.set_card_title(if won { "승리!" } else { "펑!" }.into());
+        ui.set_card_time(format!("시간 {}", format_clock(self.stopwatch.elapsed())).into());
+        let best = self.store.config.best_ms.get(self.store.config.difficulty);
+        ui.set_card_note(match best {
+            _ if record => "새 기록!".into(),
+            Some(t) => format!("최고 {}", format_clock(t)).into(),
+            None => "최고 -".into(),
+        });
+        ui.set_card_record(record);
+    }
+
+    /// 효과를 시작한다 (앞의 효과는 끊는다). `held` 칸은 차례가 올 때까지 이전 모습을 유지한다.
+    fn start_fx(&mut self, ui: &AppWindow, plan: fx::Plan, held: Vec<bool>) {
+        self.fx_delays.set_vec(plan.delays.clone());
+        ui.set_fx_t(0.0);
+        ui.set_fx_kind(plan.kind as i32);
+        self.fx = Some(Effect { start: Instant::now(), end_ms: plan.end_ms, delays: plan.delays, held });
+        self.fx_timer.restart();
+    }
+
+    /// 효과 프레임. 효과가 끝나면 타이머를 멈추고, 판이 끝난 뒤라면 결과 카드를 띄운다.
+    fn fx_frame(&mut self, ui: &AppWindow) {
+        let Some(fx) = self.fx.as_mut() else {
+            self.fx_timer.stop();
+            return;
+        };
+        let t = fx.start.elapsed().as_secs_f32() * 1000.0;
+        if t >= fx.end_ms {
+            self.fx = None;
+            self.fx_timer.stop();
+            ui.set_fx_kind(0);
+            self.refresh(ui);
+            if self.game.is_finished() {
+                ui.set_card_shown(true);
+            }
+            return;
+        }
+        for (i, held) in fx.held.iter_mut().enumerate() {
+            if *held && fx.delays[i] <= t {
+                *held = false;
+                self.cells.set_row_data(i, cell_code(self.game.view(i)));
+            }
+        }
+        ui.set_fx_t(t);
+    }
+
+    /// 진행 중인 판은 minesweeper-save.toml에 남기고, 아니면(시작 전·끝남) 지운다.
     /// 매 동작마다 불러서 강제 종료나 PC 종료에도 판이 남게 한다.
     fn save_progress(&self) {
         if self.game.phase() == Phase::Playing {
@@ -122,6 +210,10 @@ impl App {
             self.cells.set_vec(vec![0; self.game.len()]);
         }
         for i in 0..self.game.len() {
+            // 효과가 차례대로 공개할 칸은 그때 바꾼다 (fx_frame)
+            if self.fx.as_ref().is_some_and(|fx| fx.held.get(i) == Some(&true)) {
+                continue;
+            }
             let code = cell_code(self.game.view(i));
             if self.cells.row_data(i) != Some(code) {
                 self.cells.set_row_data(i, code);
@@ -283,8 +375,32 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let cells = Rc::new(VecModel::from(Vec::<i32>::new()));
     ui.set_cells(ModelRc::from(cells.clone()));
-    let app = Rc::new(RefCell::new(App { store, saves, hwnd: None, game, stopwatch, cells }));
+    let fx_delays = Rc::new(VecModel::from(Vec::<f32>::new()));
+    ui.set_fx_delays(ModelRc::from(fx_delays.clone()));
+    let app = Rc::new(RefCell::new(App {
+        store,
+        saves,
+        hwnd: None,
+        game,
+        stopwatch,
+        cells,
+        fx_delays,
+        fx: None,
+        fx_timer: Timer::default(),
+    }));
     app.borrow().refresh(&ui);
+
+    // 효과 프레임 타이머: 콜백만 걸어 두고 멈춰 둔다. 효과가 시작될 때 restart, 끝나면 stop.
+    {
+        let (app_ref, ui_weak) = (app.clone(), ui.as_weak());
+        let app = app.borrow();
+        app.fx_timer.start(TimerMode::Repeated, FRAME, move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app_ref.borrow_mut().fx_frame(&ui);
+            }
+        });
+        app.fx_timer.stop();
+    }
 
     ui.on_new_game({
         let (app, ui_weak) = (app.clone(), ui.as_weak());

@@ -1,4 +1,4 @@
-//! 실행 파일과 같은 폴더의 `save.toml`: 진행 중인 판.
+//! 실행 파일과 같은 폴더의 `minesweeper-save.toml`: 진행 중인 판.
 //! - 판이 진행 중일 때만 있다. 판이 끝나거나 새 판을 시작하면 지운다.
 //! - 읽지 못하거나 이어 할 수 없는 파일이면 새 판으로 시작한다 (설정과 달리 잃어도 큰일이 아님).
 
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{beside_exe, write_atomic};
 use crate::game::{Difficulty, Game};
 
-pub const FILE_NAME: &str = "save.toml";
+pub const FILE_NAME: &str = "minesweeper-save.toml";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SavedGame {

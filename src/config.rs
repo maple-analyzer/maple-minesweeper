@@ -1,4 +1,4 @@
-//! 실행 파일과 같은 폴더의 `config.toml`.
+//! 실행 파일과 같은 폴더의 `minesweeper.toml`.
 //! - 파일이 없으면 기본값으로 시작하고, 처음 저장할 때 만든다.
 //! - 파일을 읽지 못하면(문법 오류 등) 기본값으로 시작하되, 사용자의 파일을 덮어쓰지 않는다.
 //! - 빠진 항목은 기본값으로 채운다 (나중에 항목이 늘어나도 예전 파일을 그대로 읽음).
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::game::Difficulty;
 
-pub const FILE_NAME: &str = "config.toml";
+pub const FILE_NAME: &str = "minesweeper.toml";
 
 /// 저장된 창 크기의 하한 (논리 px). 실제 최소 크기는 배치(가로/세로)마다 main.rs에서 정한다.
 pub const MIN_WINDOW: (f32, f32) = (150.0, 150.0);
@@ -27,6 +27,9 @@ pub struct Config {
     pub window: Option<WindowSize>,
     /// 마지막 창 위치 (화면 물리 px, 창 왼쪽 위). 없으면 화면 오른쪽 아래.
     pub position: Option<WindowPos>,
+    /// 승리/패배 효과음 크기 0~100 (0이면 소리 없음, 100이면 기본 크기).
+    /// 앱을 끈 상태에서 고쳐야 한다 (실행 중에는 앱이 파일을 덮어씀)
+    pub volume: i32,
 }
 
 impl Default for Config {
@@ -37,6 +40,7 @@ impl Default for Config {
             best_ms: BestTimes::default(),
             window: None,
             position: None,
+            volume: 100,
         }
     }
 }
@@ -125,6 +129,7 @@ impl Config {
         self.window = self.window.and_then(WindowSize::sanitized);
         self.position = self.position.and_then(WindowPos::sanitized);
         self.best_ms = self.best_ms.sanitized();
+        self.volume = self.volume.clamp(0, 100);
         self
     }
 
@@ -248,6 +253,10 @@ mod tests {
     fn old_file_without_new_fields_loads() {
         let c = Config::parse("portrait = true").unwrap();
         assert_eq!(c.best_ms, BestTimes::default());
+        assert_eq!(c.volume, 100);
+        assert_eq!(Config::parse("volume = 0").unwrap().volume, 0);
+        assert_eq!(Config::parse("volume = 250").unwrap().volume, 100);
+        assert_eq!(Config::parse("volume = -5").unwrap().volume, 0);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-/// 난이도 프리셋. config.toml에는 소문자 이름으로 저장된다 (`difficulty = "expert"`).
+/// 난이도 프리셋. minesweeper.toml에는 소문자 이름으로 저장된다 (`difficulty = "expert"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Difficulty {
@@ -302,7 +302,7 @@ impl Game {
         self.phase = Phase::Lost;
     }
 
-    /// 진행 중인 판을 행마다 한 줄 글자로 (save.toml용). 대문자 = 지뢰.
+    /// 진행 중인 판을 행마다 한 줄 글자로 (minesweeper-save.toml용). 대문자 = 지뢰.
     /// `.`/`*` 닫힘, `f`/`F` 깃발, `q`/`Q` 물음표, `o` 열림
     pub fn snapshot(&self) -> Vec<String> {
         self.cells
