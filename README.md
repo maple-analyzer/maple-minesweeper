@@ -55,13 +55,10 @@ exe와 같은 폴더에 두 파일이 생긴다.
 portrait = false          # true면 세로 배치
 difficulty = "beginner"   # beginner / intermediate / expert
 volume = 100              # 효과음 크기 0~100. 0이면 소리 없음
+scale = 1.0               # 창 크기 배율 (1 = 기본 크기, 최소 0.6). 비율은 난이도·배치로 정해짐
 
 [best_ms]                 # 난이도별 최고 기록 (밀리초)
 beginner = 19477
-
-[window]                  # 창 크기 (비율은 난이도·배치에 맞춰 다시 계산됨)
-width = 402.0
-height = 324.0
 
 [position]                # 창 위치 (화면 밖이면 켤 때 화면 안으로 옮김)
 x = 852

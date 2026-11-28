@@ -16,16 +16,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use slint::winit_030::winit;
-use slint::platform::PointerEventButton;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
 use clock::{Stopwatch, format_clock};
-use config::{ConfigStore, WindowPos, WindowSize};
+use config::{ConfigStore, WindowPos};
 use game::{CellView, Difficulty, Game, Phase};
 use save::SaveStore;
 
-// 배율 1일 때의 화면 치수 (논리 px). ui/app.slint의 bar-h, pad, panel-w, panel-h와 같아야 한다.
+// 배율 1일 때의 화면 치수 (논리 px). 화면(ui/app.slint의 Metrics)에는 켤 때 이 값을 넣는다.
 const BAR: f32 = 24.0;
 const PAD: f32 = 6.0;
 /// 가로 배치: 보드 왼쪽 정보 구역의 폭
@@ -40,16 +39,55 @@ const TICK: Duration = Duration::from_millis(100);
 /// 효과가 도는 동안만 쓰는 프레임 간격 (효과가 끝나면 타이머를 멈춘다)
 const FRAME: Duration = Duration::from_millis(16);
 
-/// 칸 모습 → ui/app.slint의 칸 값
-fn cell_code(view: CellView) -> i32 {
-    match view {
-        CellView::Closed => 0,
-        CellView::Flag => 1,
-        CellView::Question => 2,
-        CellView::Exploded => 3,
-        CellView::Mine => 4,
-        CellView::WrongFlag => 5,
-        CellView::Open(n) => 10 + n as i32,
+// 게임 쪽 값 → 화면 쪽 enum. 화면 enum(ui/app.slint)은 Slint가 Rust 타입으로 만들어 주므로
+// 빠뜨린 경우가 있으면 컴파일러가 잡는다.
+
+fn tile_of(view: CellView) -> Tile {
+    let (kind, number) = match view {
+        CellView::Closed => (TileKind::Closed, 0),
+        CellView::Flag => (TileKind::Flag, 0),
+        CellView::Question => (TileKind::Question, 0),
+        CellView::Exploded => (TileKind::Exploded, 0),
+        CellView::Mine => (TileKind::Mine, 0),
+        CellView::WrongFlag => (TileKind::WrongFlag, 0),
+        CellView::Open(n) => (TileKind::Open, i32::from(n)),
+    };
+    Tile { kind, number }
+}
+
+fn outcome_of(phase: Phase) -> Outcome {
+    match phase {
+        Phase::Ready | Phase::Playing => Outcome::Playing,
+        Phase::Won => Outcome::Won,
+        Phase::Lost => Outcome::Lost,
+    }
+}
+
+fn fx_kind_of(kind: fx::Kind) -> FxKind {
+    match kind {
+        fx::Kind::Win => FxKind::Win,
+        fx::Kind::Lose => FxKind::Lose,
+        fx::Kind::Deal => FxKind::Deal,
+    }
+}
+
+impl From<Difficulty> for Level {
+    fn from(d: Difficulty) -> Self {
+        match d {
+            Difficulty::Beginner => Level::Beginner,
+            Difficulty::Intermediate => Level::Intermediate,
+            Difficulty::Expert => Level::Expert,
+        }
+    }
+}
+
+impl From<Level> for Difficulty {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Beginner => Difficulty::Beginner,
+            Level::Intermediate => Difficulty::Intermediate,
+            Level::Expert => Difficulty::Expert,
+        }
     }
 }
 
@@ -59,7 +97,7 @@ struct App {
     hwnd: Option<HWND>,
     game: Game,
     stopwatch: Stopwatch,
-    cells: Rc<VecModel<i32>>,
+    tiles: Rc<VecModel<Tile>>,
     /// 칸마다 효과 시작 시각 (ui/app.slint의 fx-delays)
     fx_delays: Rc<VecModel<f32>>,
     /// 지금 도는 효과. 없으면 프레임 타이머도 멈춰 있다.
@@ -93,15 +131,22 @@ impl App {
         }
     }
 
-    fn on_cell(&mut self, ui: &AppWindow, index: usize, button: PointerEventButton) {
-        let changed = match button {
-            PointerEventButton::Left => self.game.open(index),
-            PointerEventButton::Right => self.game.cycle_mark(index),
-            _ => false,
-        };
-        if !changed {
-            return;
+    /// 좌클릭: 열기 또는 chording
+    fn open_tile(&mut self, ui: &AppWindow, index: usize) {
+        if self.game.open(index) {
+            self.after_move(ui, index);
         }
+    }
+
+    /// 우클릭: 깃발 → ? → 표시 없음
+    fn mark_tile(&mut self, ui: &AppWindow, index: usize) {
+        if self.game.cycle_mark(index) {
+            self.after_move(ui, index);
+        }
+    }
+
+    /// 칸을 바꾼 뒤: 타이머, 판이 끝났으면 기록·효과·소리, 저장, 화면 반영
+    fn after_move(&mut self, ui: &AppWindow, index: usize) {
         // 타이머: 첫 클릭으로 판이 시작되면(또는 이어 하던 판을 다시 누르면) 돌리고, 끝나면 멈춘다.
         // 첫 클릭에 바로 이기거나 질 수도 있으므로 결과를 보기 전에 먼저 시작한다.
         if self.game.phase() != Phase::Ready && !self.stopwatch.running() {
@@ -165,12 +210,12 @@ impl App {
             // 보여 줄 효과가 없음: 앞의 효과만 끊고 바로 결과 모습으로 (뒤따르는 refresh가 그린다)
             self.fx = None;
             self.fx_timer.stop();
-            ui.set_fx_kind(0);
+            ui.set_fx_kind(FxKind::None);
             return;
         }
         self.fx_delays.set_vec(plan.delays);
         ui.set_fx_t(0.0);
-        ui.set_fx_kind(plan.kind as i32);
+        ui.set_fx_kind(fx_kind_of(plan.kind));
         self.fx = Some(Effect { start: Instant::now(), end_ms: plan.end_ms, pending });
         self.fx_timer.restart();
     }
@@ -185,18 +230,18 @@ impl App {
         if t >= fx.end_ms {
             self.fx = None;
             self.fx_timer.stop();
-            ui.set_fx_kind(0);
+            ui.set_fx_kind(FxKind::None);
             self.refresh(ui);
             if self.game.is_finished() {
                 ui.set_card_shown(true);
             }
             return;
         }
-        let (delays, cells, game) = (&self.fx_delays, &self.cells, &self.game);
+        let (delays, tiles, game) = (&self.fx_delays, &self.tiles, &self.game);
         fx.pending.retain(|&i| {
             let due = delays.row_data(i).is_some_and(|d| d <= t);
             if due {
-                cells.set_row_data(i, cell_code(game.view(i)));
+                tiles.set_row_data(i, tile_of(game.view(i)));
             }
             !due
         });
@@ -215,27 +260,23 @@ impl App {
 
     /// 게임 상태를 화면에 반영한다. 칸은 바뀐 것만 다시 넣는다.
     fn refresh(&self, ui: &AppWindow) {
-        if self.cells.row_count() != self.game.len() {
-            self.cells.set_vec(vec![0; self.game.len()]);
+        if self.tiles.row_count() != self.game.len() {
+            self.tiles.set_vec(vec![Tile::default(); self.game.len()]);
         }
         for i in 0..self.game.len() {
             // 효과가 차례대로 공개할 칸은 그때 바꾼다 (fx_frame)
             if self.fx.as_ref().is_some_and(|fx| fx.pending.contains(&i)) {
                 continue;
             }
-            let code = cell_code(self.game.view(i));
-            if self.cells.row_data(i) != Some(code) {
-                self.cells.set_row_data(i, code);
+            let tile = tile_of(self.game.view(i));
+            if self.tiles.row_data(i).as_ref() != Some(&tile) {
+                self.tiles.set_row_data(i, tile);
             }
         }
         ui.set_cols(self.game.cols() as i32);
         ui.set_rows(self.game.rows() as i32);
         ui.set_mines_text(format!("지뢰 {}", self.game.mines_left()).into());
-        ui.set_outcome(match self.game.phase() {
-            Phase::Ready | Phase::Playing => 0,
-            Phase::Won => 1,
-            Phase::Lost => 2,
-        });
+        ui.set_outcome(outcome_of(self.game.phase()));
         let best = self.store.config.best_ms.get(self.store.config.difficulty);
         ui.set_best_text(match best {
             Some(t) => format!("최고 {}", format_clock(t)).into(),
@@ -269,35 +310,41 @@ impl App {
 
     /// 배치나 난이도가 바뀌면 기준 크기가 바뀐다. 지금 배율(= 칸 크기)을 유지한 채 창 크기를 다시 맞춘다.
     fn relayout(&mut self, ui: &AppWindow, portrait: bool, difficulty: Difficulty) {
-        let window = ui.window();
-        let logical = window.size().to_logical(window.scale_factor());
-        let scale = logical.width / self.base().0;
-
+        let scale = self.current_scale(ui);
         self.store.config.portrait = portrait;
         self.store.config.difficulty = difficulty;
         let base = self.base();
-        let size = sized(base, scale);
+        let (size, scale) = sized(base, scale);
         apply_layout(ui, portrait, difficulty, base);
         if let Some(hwnd) = self.hwnd {
             platform::resize_on_screen(hwnd, size);
         }
-        self.store.config.window = WindowSize::new(size.0, size.1);
+        self.store.config.scale = Some(scale);
         self.store.config.position = self.hwnd.map(platform::window_position).or(self.store.config.position);
         let _ = self.store.save();
     }
 
+    /// 지금 창의 배율 (창 폭 ÷ 기준 폭). 창 비율은 항상 기준 비율이므로 폭만 보면 된다.
+    fn current_scale(&self, ui: &AppWindow) -> f32 {
+        let window = ui.window();
+        window.size().to_logical(window.scale_factor()).width / self.base().0
+    }
+
     /// 이동/크기 조절을 마친 순간(버튼을 놓을 때) 한 번만 저장한다. 바뀐 게 없으면 저장하지 않는다.
     fn save_window_placement(&mut self, ui: &AppWindow) {
-        let window = ui.window();
-        let logical = window.size().to_logical(window.scale_factor());
-        let size = WindowSize::new(logical.width, logical.height).or(self.store.config.window);
+        let scale = Some(round_scale(self.current_scale(ui)));
         let position = self.hwnd.map(platform::window_position).or(self.store.config.position);
-        if size != self.store.config.window || position != self.store.config.position {
-            self.store.config.window = size;
+        if scale != self.store.config.scale || position != self.store.config.position {
+            self.store.config.scale = scale;
             self.store.config.position = position;
             let _ = self.store.save();
         }
     }
+}
+
+/// 저장하는 배율은 소수 셋째 자리까지 (창 크기를 픽셀로 반올림하며 생기는 끝자리 흔들림을 버림)
+fn round_scale(scale: f32) -> f32 {
+    (scale * 1000.0).round() / 1000.0
 }
 
 /// 기준 크기 = 배율 1일 때의 창 크기 (논리 px). 배치와 난이도(보드 칸 수)로 정해진다.
@@ -317,22 +364,41 @@ fn min_size(base: (f32, f32)) -> (f32, f32) {
     (base.0 * MIN_SCALE, base.1 * MIN_SCALE)
 }
 
-/// 배율 `scale`로 창 크기를 구한다. 배율은 최소 크기 ~ 화면 작업 영역 사이로 맞춘다.
-fn sized(base: (f32, f32), scale: f32) -> (f32, f32) {
+/// 배율 `scale`로 창 크기(논리 px)를 구한다. 배율은 최소 배율 ~ 화면 작업 영역 사이로 맞추고,
+/// 실제로 쓴 배율도 돌려준다.
+fn sized(base: (f32, f32), scale: f32) -> ((f32, f32), f32) {
     let (max_w, max_h) = platform::work_area_logical();
-    let scale = scale.min(max_w / base.0).min(max_h / base.1).max(MIN_SCALE);
-    ((base.0 * scale).round(), (base.1 * scale).round())
+    let scale = round_scale(scale.min(max_w / base.0).min(max_h / base.1).max(MIN_SCALE));
+    (((base.0 * scale).round(), (base.1 * scale).round()), scale)
 }
 
-/// 시작 크기 (논리 px). 비율은 항상 기준 비율이고, 저장된 크기에서는 배율(폭)만 가져온다.
-/// (저장된 비율이 어긋나 있어도 칸이 찌그러지지 않게)
-fn start_size(base: (f32, f32), saved: Option<WindowSize>) -> (f32, f32) {
-    sized(base, saved.map_or(1.0, |s| s.width / base.0))
+/// 콜백 연결용: 창이 아직 살아 있을 때만 `f(앱, 창)`을 부르는 함수
+fn handler(app: &Rc<RefCell<App>>, ui: &AppWindow, f: impl Fn(&mut App, &AppWindow) + 'static) -> impl Fn() + 'static {
+    let (app, ui_weak) = (app.clone(), ui.as_weak());
+    move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            f(&mut app.borrow_mut(), &ui);
+        }
+    }
+}
+
+/// 인자 하나를 받는 콜백용 `handler`
+fn handler_with<A>(
+    app: &Rc<RefCell<App>>,
+    ui: &AppWindow,
+    f: impl Fn(&mut App, &AppWindow, A) + 'static,
+) -> impl Fn(A) + 'static {
+    let (app, ui_weak) = (app.clone(), ui.as_weak());
+    move |arg| {
+        if let Some(ui) = ui_weak.upgrade() {
+            f(&mut app.borrow_mut(), &ui, arg);
+        }
+    }
 }
 
 fn apply_layout(ui: &AppWindow, portrait: bool, difficulty: Difficulty, base: (f32, f32)) {
     ui.set_portrait(portrait);
-    ui.set_difficulty(difficulty.index());
+    ui.set_level(difficulty.into());
     ui.set_base_width(base.0);
     ui.set_base_height(base.1);
 }
@@ -371,10 +437,19 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     let (portrait, difficulty) = (store.config.portrait, store.config.difficulty);
     let base = base_size(portrait, difficulty);
-    let size = start_size(base, store.config.window);
+    // 예전 형식([window] 폭)만 있으면 폭으로 배율을 구해 옮긴다 (다음 저장부터 scale로 남음)
+    let saved_scale = store.config.scale.or(store.config.legacy_window.map(|w| w.width / base.0));
+    let (size, scale) = sized(base, saved_scale.unwrap_or(1.0));
+    store.config.scale = Some(scale);
     select_backend(size, store.config.position)?;
     let ui = AppWindow::new()?;
-    // 효과 시간은 fx.rs 한 곳에서 정하고 화면에는 여기서 넣는다
+    // 화면 치수와 효과 시간은 Rust 상수 한 곳에서 정하고 화면에는 여기서 넣는다
+    let metrics = ui.global::<Metrics>();
+    metrics.set_bar(BAR);
+    metrics.set_pad(PAD);
+    metrics.set_panel_w(PANEL_W);
+    metrics.set_panel_h(PANEL_H);
+    metrics.set_min_scale(MIN_SCALE);
     let timing = ui.global::<FxTiming>();
     timing.set_appear_ms(fx::APPEAR_MS);
     timing.set_glow_ms(fx::GLOW_MS);
@@ -387,8 +462,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_notice(problem.as_str().into());
     }
 
-    let cells = Rc::new(VecModel::from(Vec::<i32>::new()));
-    ui.set_cells(ModelRc::from(cells.clone()));
+    let tiles = Rc::new(VecModel::from(Vec::<Tile>::new()));
+    ui.set_tiles(ModelRc::from(tiles.clone()));
     let fx_delays = Rc::new(VecModel::from(Vec::<f32>::new()));
     ui.set_fx_delays(ModelRc::from(fx_delays.clone()));
     let app = Rc::new(RefCell::new(App {
@@ -397,7 +472,7 @@ fn main() -> Result<(), slint::PlatformError> {
         hwnd: None,
         game,
         stopwatch,
-        cells,
+        tiles,
         fx_delays,
         fx: None,
         fx_timer: Timer::default(),
@@ -409,69 +484,19 @@ fn main() -> Result<(), slint::PlatformError> {
     // 효과 프레임: 효과가 도는 동안만. 틱: 창 핸들을 잡을 때까지와 판이 진행 중일 때만.
     {
         let a = app.borrow();
-        a.fx_timer.start(TimerMode::Repeated, FRAME, {
-            let (app, ui_weak) = (app.clone(), ui.as_weak());
-            move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    app.borrow_mut().fx_frame(&ui);
-                }
-            }
-        });
+        a.fx_timer.start(TimerMode::Repeated, FRAME, handler(&app, &ui, App::fx_frame));
         a.fx_timer.stop();
-        a.tick_timer.start(TimerMode::Repeated, TICK, {
-            let (app, ui_weak) = (app.clone(), ui.as_weak());
-            move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    app.borrow_mut().tick(&ui);
-                }
-            }
-        });
+        a.tick_timer.start(TimerMode::Repeated, TICK, handler(&app, &ui, App::tick));
     }
     // 이벤트 루프가 돌자마자 한 번: 창 핸들을 최대한 빨리 잡아 포커스를 뺏지 않는 창으로 만든다.
-    Timer::single_shot(Duration::ZERO, {
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().tick(&ui);
-            }
-        }
-    });
+    Timer::single_shot(Duration::ZERO, handler(&app, &ui, App::tick));
     // 이동/크기 조절을 마친 순간(버튼을 놓을 때) 창 위치·크기를 저장한다.
-    platform::on_drag_finished({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().save_window_placement(&ui);
-            }
-        }
-    });
+    platform::on_drag_finished(handler(&app, &ui, App::save_window_placement));
 
-    ui.on_new_game({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().new_game(&ui);
-            }
-        }
-    });
-
-    ui.on_difficulty_chosen({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move |index| {
-            if let (Some(ui), Some(difficulty)) = (ui_weak.upgrade(), Difficulty::from_index(index)) {
-                app.borrow_mut().choose_difficulty(&ui, difficulty);
-            }
-        }
-    });
-
-    ui.on_cell_clicked({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move |index, button| {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().on_cell(&ui, index as usize, button);
-            }
-        }
-    });
+    ui.on_new_game(handler(&app, &ui, App::new_game));
+    ui.on_level_chosen(handler_with(&app, &ui, |app, ui, level: Level| app.choose_difficulty(ui, level.into())));
+    ui.on_tile_open(handler_with(&app, &ui, |app, ui, index: i32| app.open_tile(ui, index as usize)));
+    ui.on_tile_mark(handler_with(&app, &ui, |app, ui, index: i32| app.mark_tile(ui, index as usize)));
 
     let chrome = ui.global::<Chrome>();
     // 드래그 시작만 Slint에서 받고, 이후 추적·종료는 Win32 서브클래스가 처리한다
@@ -484,14 +509,7 @@ fn main() -> Result<(), slint::PlatformError> {
             platform::begin_drag(hwnd, kind, min_size(app.base()));
         }
     });
-    chrome.on_toggle_orientation({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().toggle_orientation(&ui);
-            }
-        }
-    });
+    chrome.on_toggle_orientation(handler(&app, &ui, App::toggle_orientation));
     chrome.on_close(|| {
         let _ = slint::quit_event_loop();
     });

@@ -29,15 +29,6 @@ impl Difficulty {
             Difficulty::Expert => (30, 16, 99),
         }
     }
-
-    /// 화면 쪽 번호 (0 초급, 1 중급, 2 고급)
-    pub fn index(self) -> i32 {
-        Self::ALL.iter().position(|&d| d == self).unwrap_or(0) as i32
-    }
-
-    pub fn from_index(index: i32) -> Option<Self> {
-        usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied())
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -417,13 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn difficulty_presets_and_indices() {
-        for (i, d) in Difficulty::ALL.into_iter().enumerate() {
-            assert_eq!(d.index(), i as i32);
-            assert_eq!(Difficulty::from_index(i as i32), Some(d));
-        }
-        assert_eq!(Difficulty::from_index(3), None);
-        assert_eq!(Difficulty::from_index(-1), None);
+    fn difficulty_presets() {
         let game = Game::new(Difficulty::Expert);
         assert_eq!((game.cols(), game.rows(), game.mines_left()), (30, 16, 99));
     }

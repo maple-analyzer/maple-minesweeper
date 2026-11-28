@@ -12,9 +12,6 @@ use crate::game::Difficulty;
 
 pub const FILE_NAME: &str = "minesweeper.toml";
 
-/// 저장된 창 크기의 하한 (논리 px). 실제 최소 크기는 배치(가로/세로)마다 main.rs에서 정한다.
-pub const MIN_WINDOW: (f32, f32) = (150.0, 150.0);
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -24,8 +21,12 @@ pub struct Config {
     pub difficulty: Difficulty,
     /// 난이도별 최고 기록 (밀리초)
     pub best_ms: BestTimes,
-    /// 마지막 창 크기 (논리 px). 없으면 기본 크기.
-    pub window: Option<WindowSize>,
+    /// 마지막 창 배율 (1 = 기준 크기). 창 비율은 난이도·배치로 정해지므로 배율 하나면 크기가 정해진다.
+    /// 없으면 1. 최소 배율·화면 크기에 맞추는 건 켤 때 main.rs가 한다.
+    pub scale: Option<f32>,
+    /// 예전 형식의 창 크기 (`[window]`). 읽기만 하고 저장하지 않는다 (배율이 없을 때 폭으로 배율을 구함).
+    #[serde(rename = "window", skip_serializing)]
+    pub legacy_window: Option<LegacyWindow>,
     /// 마지막 창 위치 (화면 물리 px, 창 왼쪽 위). 없으면 화면 오른쪽 아래.
     pub position: Option<WindowPos>,
     /// 승리/패배 효과음 크기 0~100 (0이면 소리 없음, 100이면 기본 크기).
@@ -39,7 +40,8 @@ impl Default for Config {
             portrait: false,
             difficulty: Difficulty::default(),
             best_ms: BestTimes::default(),
-            window: None,
+            scale: None,
+            legacy_window: None,
             position: None,
             volume: 100,
         }
@@ -91,10 +93,10 @@ impl BestTimes {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WindowSize {
+/// 예전 `[window]` 표. 폭만 쓴다 (높이는 비율로 정해짐).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct LegacyWindow {
     pub width: f32,
-    pub height: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,24 +113,11 @@ impl WindowPos {
     }
 }
 
-impl WindowSize {
-    /// 최소 크기 이상으로. 말이 안 되는 값(NaN, 음수, 비정상적으로 큰 값)은 버린다.
-    fn sanitized(self) -> Option<Self> {
-        let ok = |v: f32| v.is_finite() && v > 0.0 && v < 20_000.0;
-        (ok(self.width) && ok(self.height)).then(|| Self {
-            width: self.width.max(MIN_WINDOW.0).round(),
-            height: self.height.max(MIN_WINDOW.1).round(),
-        })
-    }
-
-    pub fn new(width: f32, height: f32) -> Option<Self> {
-        Self { width, height }.sanitized()
-    }
-}
-
 impl Config {
     fn normalized(mut self) -> Self {
-        self.window = self.window.and_then(WindowSize::sanitized);
+        // 말이 안 되는 배율·폭(NaN, 0 이하, 비정상적으로 큰 값)은 버린다
+        self.scale = self.scale.filter(|s| s.is_finite() && *s > 0.0 && *s < 20.0);
+        self.legacy_window = self.legacy_window.filter(|w| w.width.is_finite() && w.width > 0.0 && w.width < 20_000.0);
         self.position = self.position.and_then(WindowPos::sanitized);
         self.best_ms = self.best_ms.sanitized();
         self.volume = self.volume.clamp(0, 100);
@@ -240,7 +229,7 @@ mod tests {
         let dir = TestDir::new("config-roundtrip");
         let path = dir.file(FILE_NAME);
         let mut store = ConfigStore::load(path.clone());
-        store.config.window = WindowSize::new(400.0, 500.0);
+        store.config.scale = Some(1.25);
         store.config.position = Some(WindowPos { x: -1200, y: 300 });
         store.config.portrait = true;
         store.config.difficulty = Difficulty::Expert;
@@ -262,14 +251,22 @@ mod tests {
 
     #[test]
     fn nonsense_values_are_dropped_or_clamped() {
-        let c = Config::parse("window = { width = 10.0, height = -5.0 }\nposition = { x = 999999, y = 0 }").unwrap();
-        assert_eq!(c.window, None);
+        let c = Config::parse("scale = -1.0\nposition = { x = 999999, y = 0 }").unwrap();
+        assert_eq!(c.scale, None);
         assert_eq!(c.position, None);
-        let c = Config::parse("window = { width = 10.0, height = 900.0 }").unwrap();
-        assert_eq!(c.window, WindowSize::new(MIN_WINDOW.0, 900.0));
+        assert_eq!(Config::parse("scale = nan").unwrap().scale, None);
+        assert_eq!(Config::parse("scale = 1.5").unwrap().scale, Some(1.5));
         let c = Config::parse("[best_ms]\nbeginner = 0\nexpert = 99000").unwrap();
         assert_eq!(c.best_ms.get(Difficulty::Beginner), None);
         assert_eq!(c.best_ms.get(Difficulty::Expert), Some(Duration::from_secs(99)));
+    }
+
+    #[test]
+    fn old_window_table_is_read_but_not_written_back() {
+        let c = Config::parse("[window]\nwidth = 626.0\nheight = 548.0").unwrap();
+        assert_eq!(c.legacy_window, Some(LegacyWindow { width: 626.0 }));
+        assert_eq!(c.scale, None);
+        assert!(!toml::to_string(&c).unwrap().contains("window"));
     }
 
     #[test]
