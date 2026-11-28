@@ -25,6 +25,10 @@ impl Stopwatch {
         self.stop_at(Instant::now());
     }
 
+    pub fn running(&self) -> bool {
+        self.since.is_some()
+    }
+
     pub fn elapsed(&self) -> Duration {
         self.elapsed_at(Instant::now())
     }
@@ -42,6 +46,11 @@ impl Stopwatch {
     fn elapsed_at(&self, now: Instant) -> Duration {
         self.banked + self.since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s))
     }
+}
+
+/// 저장용 밀리초 (넘치면 u64 최댓값)
+pub fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// 초 단위로 버림해서 `m:ss` (한 시간이 넘으면 `h:mm:ss`).

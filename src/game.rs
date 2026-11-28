@@ -19,7 +19,7 @@ pub enum Difficulty {
 }
 
 impl Difficulty {
-    const ALL: [Difficulty; 3] = [Difficulty::Beginner, Difficulty::Intermediate, Difficulty::Expert];
+    pub const ALL: [Difficulty; 3] = [Difficulty::Beginner, Difficulty::Intermediate, Difficulty::Expert];
 
     /// (가로 칸 수, 세로 칸 수, 지뢰 수)
     pub fn size(self) -> (usize, usize, usize) {

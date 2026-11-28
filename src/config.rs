@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::clock::millis;
 use crate::game::Difficulty;
 
 pub const FILE_NAME: &str = "minesweeper.toml";
@@ -68,8 +69,9 @@ impl BestTimes {
     }
 
     /// 기록을 깼으면 새 기록으로 바꾸고 true.
+    /// 첫 클릭에 바로 이기면 거의 0ms인데, 0은 읽을 때 말이 안 되는 값으로 버리므로 최소 1ms로 남긴다.
     pub fn record(&mut self, difficulty: Difficulty, time: Duration) -> bool {
-        let ms = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        let ms = millis(time).max(1);
         let slot = self.slot(difficulty);
         if slot.is_none_or(|best| ms < best) {
             *slot = Some(ms);
@@ -81,7 +83,7 @@ impl BestTimes {
 
     /// 0 같은 말이 안 되는 기록은 버린다.
     fn sanitized(mut self) -> Self {
-        for d in [Difficulty::Beginner, Difficulty::Intermediate, Difficulty::Expert] {
+        for d in Difficulty::ALL {
             let slot = self.slot(d);
             *slot = slot.filter(|&ms| ms > 0);
         }
@@ -197,26 +199,46 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// 테스트용 임시 폴더. `%TEMP%`가 아니라 테스트 실행 파일 옆(target 안)에 만들고, 테스트가 끝나면 지운다.
+#[cfg(test)]
+pub struct TestDir(PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub fn new(tag: &str) -> Self {
+        let dir = beside_exe(&format!("test-tmp-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn temp_path(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mines-test-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join(FILE_NAME)
-    }
-
     #[test]
     fn missing_file_starts_with_defaults() {
-        let store = ConfigStore::load(temp_path("missing").with_file_name("nope.toml"));
+        let dir = TestDir::new("config-missing");
+        let store = ConfigStore::load(dir.file("nope.toml"));
         assert_eq!(store.config, Config::default());
         assert!(store.problem.is_none());
     }
 
     #[test]
     fn save_and_load_round_trip() {
-        let path = temp_path("roundtrip");
+        let dir = TestDir::new("config-roundtrip");
+        let path = dir.file(FILE_NAME);
         let mut store = ConfigStore::load(path.clone());
         store.config.window = WindowSize::new(400.0, 500.0);
         store.config.position = Some(WindowPos { x: -1200, y: 300 });
@@ -229,7 +251,8 @@ mod tests {
 
     #[test]
     fn broken_file_is_never_overwritten() {
-        let path = temp_path("broken");
+        let dir = TestDir::new("config-broken");
+        let path = dir.file(FILE_NAME);
         std::fs::write(&path, "window = [[[").unwrap();
         let store = ConfigStore::load(path.clone());
         assert!(store.problem.is_some());
@@ -268,5 +291,8 @@ mod tests {
         assert!(best.record(Difficulty::Beginner, Duration::from_millis(49_999)));
         assert_eq!(best.get(Difficulty::Beginner), Some(Duration::from_millis(49_999)));
         assert_eq!(best.get(Difficulty::Expert), None);
+        // 첫 클릭 승리(0ms)도 다시 읽을 때 사라지지 않게
+        assert!(best.record(Difficulty::Expert, Duration::ZERO));
+        assert_eq!(best.sanitized().get(Difficulty::Expert), Some(Duration::from_millis(1)));
     }
 }

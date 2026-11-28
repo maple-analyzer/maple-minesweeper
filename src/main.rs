@@ -65,17 +65,20 @@ struct App {
     /// 지금 도는 효과. 없으면 프레임 타이머도 멈춰 있다.
     fx: Option<Effect>,
     fx_timer: Timer,
+    /// 시간 표시용. 판이 진행 중일 때만 돈다.
+    tick_timer: Timer,
 }
 
 struct Effect {
     start: Instant,
     end_ms: f32,
-    delays: Vec<f32>,
-    /// 아직 화면에 바뀐 모습을 보여 주지 않고 있는 칸 (패배: 차례가 오면 공개되는 지뢰·틀린 깃발)
-    held: Vec<bool>,
+    /// 아직 바뀐 모습을 보여 주지 않고 있는 칸 (패배: 고리가 닿으면 공개되는 지뢰·틀린 깃발).
+    /// 칸마다 차례가 오는 시각은 `App::fx_delays`에 있다.
+    pending: Vec<usize>,
 }
 
 impl App {
+    /// 틱 타이머는 창 핸들을 잡을 때까지와 타이머가 흐르는 동안만 돈다 (가만히 있을 때는 깨어나지 않게).
     fn tick(&mut self, ui: &AppWindow) {
         if self.hwnd.is_none() {
             // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
@@ -84,10 +87,10 @@ impl App {
                 self.hwnd = Some(hwnd);
             }
         }
-        if platform::take_drag_finished() {
-            self.save_window_placement(ui);
-        }
         self.show_time(ui);
+        if self.hwnd.is_some() && !self.stopwatch.running() {
+            self.tick_timer.stop();
+        }
     }
 
     fn on_cell(&mut self, ui: &AppWindow, index: usize, button: PointerEventButton) {
@@ -100,9 +103,14 @@ impl App {
             return;
         }
         // 타이머: 첫 클릭으로 판이 시작되면(또는 이어 하던 판을 다시 누르면) 돌리고, 끝나면 멈춘다.
+        // 첫 클릭에 바로 이기거나 질 수도 있으므로 결과를 보기 전에 먼저 시작한다.
+        if self.game.phase() != Phase::Ready && !self.stopwatch.running() {
+            self.stopwatch.start();
+            self.tick_timer.restart();
+        }
         let (cols, rows) = (self.game.cols(), self.game.rows());
         match self.game.phase() {
-            Phase::Playing => self.stopwatch.start(),
+            Phase::Ready | Phase::Playing => {}
             Phase::Won => {
                 self.stopwatch.stop();
                 let difficulty = self.store.config.difficulty;
@@ -110,28 +118,32 @@ impl App {
                 if record {
                     let _ = self.store.save();
                 }
-                self.prepare_card(ui, true, record);
+                ui.set_card_record(record);
                 self.start_fx(ui, fx::win(cols, rows, index), Vec::new());
                 sound::play_win(self.store.config.volume);
             }
             Phase::Lost => {
                 self.stopwatch.stop();
-                let views: Vec<CellView> = (0..self.game.len()).map(|i| self.game.view(i)).collect();
-                let pick = |f: fn(&CellView) -> bool| (0..views.len()).filter(|&i| f(&views[i])).collect::<Vec<_>>();
-                let exploded = pick(|v| *v == CellView::Exploded);
-                let revealed = pick(|v| matches!(v, CellView::Mine | CellView::WrongFlag));
-                let mut held = vec![false; views.len()];
-                for &i in &revealed {
-                    held[i] = true;
+                // 터진 칸에서 고리가 퍼지고, 지뢰·틀린 깃발은 고리가 닿을 때 공개된다
+                let (mut exploded, mut mines, mut pending) = (Vec::new(), Vec::new(), Vec::new());
+                for i in 0..self.game.len() {
+                    match self.game.view(i) {
+                        CellView::Exploded => exploded.push(i),
+                        CellView::Mine => {
+                            mines.push(i);
+                            pending.push(i);
+                        }
+                        CellView::WrongFlag => pending.push(i),
+                        _ => {}
+                    }
                 }
                 let plan = fx::lose(cols, rows, &exploded);
                 // 빨간 고리가 지뢰에 닿는 시각마다 펑 (틀린 깃발은 지뢰가 아니라 소리 없음)
-                let hits: Vec<f32> = pick(|v| *v == CellView::Mine).iter().map(|&i| plan.delays[i]).collect();
-                self.prepare_card(ui, false, false);
-                self.start_fx(ui, plan, held);
+                let hits: Vec<f32> = mines.iter().map(|&i| plan.delays[i]).collect();
+                ui.set_card_record(false);
+                self.start_fx(ui, plan, pending);
                 sound::play_lose(self.store.config.volume, &hits);
             }
-            Phase::Ready => {}
         }
         self.save_progress();
         self.refresh(ui);
@@ -146,25 +158,20 @@ impl App {
         self.refresh(ui);
     }
 
-    /// 결과 카드 글자를 채운다. 카드는 효과가 끝난 뒤에 보인다.
-    fn prepare_card(&self, ui: &AppWindow, won: bool, record: bool) {
-        ui.set_card_title(if won { "승리!" } else { "펑!" }.into());
-        ui.set_card_time(format!("시간 {}", format_clock(self.stopwatch.elapsed())).into());
-        let best = self.store.config.best_ms.get(self.store.config.difficulty);
-        ui.set_card_note(match best {
-            _ if record => "새 기록!".into(),
-            Some(t) => format!("최고 {}", format_clock(t)).into(),
-            None => "최고 -".into(),
-        });
-        ui.set_card_record(record);
-    }
-
-    /// 효과를 시작한다 (앞의 효과는 끊는다). `held` 칸은 차례가 올 때까지 이전 모습을 유지한다.
-    fn start_fx(&mut self, ui: &AppWindow, plan: fx::Plan, held: Vec<bool>) {
-        self.fx_delays.set_vec(plan.delays.clone());
+    /// 효과를 시작한다 (앞의 효과는 끊는다). `pending` 칸은 차례가 올 때까지 이전 모습을 유지한다.
+    /// 결과 카드는 효과가 끝난 뒤에 보인다.
+    fn start_fx(&mut self, ui: &AppWindow, plan: fx::Plan, pending: Vec<usize>) {
+        if plan.end_ms <= 0.0 {
+            // 보여 줄 효과가 없음: 앞의 효과만 끊고 바로 결과 모습으로 (뒤따르는 refresh가 그린다)
+            self.fx = None;
+            self.fx_timer.stop();
+            ui.set_fx_kind(0);
+            return;
+        }
+        self.fx_delays.set_vec(plan.delays);
         ui.set_fx_t(0.0);
         ui.set_fx_kind(plan.kind as i32);
-        self.fx = Some(Effect { start: Instant::now(), end_ms: plan.end_ms, delays: plan.delays, held });
+        self.fx = Some(Effect { start: Instant::now(), end_ms: plan.end_ms, pending });
         self.fx_timer.restart();
     }
 
@@ -185,12 +192,14 @@ impl App {
             }
             return;
         }
-        for (i, held) in fx.held.iter_mut().enumerate() {
-            if *held && fx.delays[i] <= t {
-                *held = false;
-                self.cells.set_row_data(i, cell_code(self.game.view(i)));
+        let (delays, cells, game) = (&self.fx_delays, &self.cells, &self.game);
+        fx.pending.retain(|&i| {
+            let due = delays.row_data(i).is_some_and(|d| d <= t);
+            if due {
+                cells.set_row_data(i, cell_code(game.view(i)));
             }
-        }
+            !due
+        });
         ui.set_fx_t(t);
     }
 
@@ -211,7 +220,7 @@ impl App {
         }
         for i in 0..self.game.len() {
             // 효과가 차례대로 공개할 칸은 그때 바꾼다 (fx_frame)
-            if self.fx.as_ref().is_some_and(|fx| fx.held.get(i) == Some(&true)) {
+            if self.fx.as_ref().is_some_and(|fx| fx.pending.contains(&i)) {
                 continue;
             }
             let code = cell_code(self.game.view(i));
@@ -235,11 +244,9 @@ impl App {
         self.show_time(ui);
     }
 
+    /// (같은 글자를 다시 넣어도 Slint가 바뀐 것으로 치지 않으므로 비교 없이 넣는다)
     fn show_time(&self, ui: &AppWindow) {
-        let text = format_clock(self.stopwatch.elapsed());
-        if ui.get_time_text() != text.as_str() {
-            ui.set_time_text(text.into());
-        }
+        ui.set_time_text(format_clock(self.stopwatch.elapsed()).into());
     }
 
     fn base(&self) -> (f32, f32) {
@@ -367,6 +374,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let size = start_size(base, store.config.window);
     select_backend(size, store.config.position)?;
     let ui = AppWindow::new()?;
+    // 효과 시간은 fx.rs 한 곳에서 정하고 화면에는 여기서 넣는다
+    let timing = ui.global::<FxTiming>();
+    timing.set_appear_ms(fx::APPEAR_MS);
+    timing.set_glow_ms(fx::GLOW_MS);
+    timing.set_flash_ms(fx::FLASH_MS);
+    timing.set_pop_ms(fx::POP_MS);
+    timing.set_ring_half_ms(fx::RING_HALF_MS);
     apply_layout(&ui, portrait, difficulty, base);
     ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
     if let Some(problem) = &store.problem {
@@ -387,20 +401,50 @@ fn main() -> Result<(), slint::PlatformError> {
         fx_delays,
         fx: None,
         fx_timer: Timer::default(),
+        tick_timer: Timer::default(),
     }));
     app.borrow().refresh(&ui);
 
-    // 효과 프레임 타이머: 콜백만 걸어 두고 멈춰 둔다. 효과가 시작될 때 restart, 끝나면 stop.
+    // 타이머 두 개는 콜백을 한 번 걸어 두고 필요할 때만 restart/stop 한다.
+    // 효과 프레임: 효과가 도는 동안만. 틱: 창 핸들을 잡을 때까지와 판이 진행 중일 때만.
     {
-        let (app_ref, ui_weak) = (app.clone(), ui.as_weak());
-        let app = app.borrow();
-        app.fx_timer.start(TimerMode::Repeated, FRAME, move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app_ref.borrow_mut().fx_frame(&ui);
+        let a = app.borrow();
+        a.fx_timer.start(TimerMode::Repeated, FRAME, {
+            let (app, ui_weak) = (app.clone(), ui.as_weak());
+            move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    app.borrow_mut().fx_frame(&ui);
+                }
             }
         });
-        app.fx_timer.stop();
+        a.fx_timer.stop();
+        a.tick_timer.start(TimerMode::Repeated, TICK, {
+            let (app, ui_weak) = (app.clone(), ui.as_weak());
+            move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    app.borrow_mut().tick(&ui);
+                }
+            }
+        });
     }
+    // 이벤트 루프가 돌자마자 한 번: 창 핸들을 최대한 빨리 잡아 포커스를 뺏지 않는 창으로 만든다.
+    Timer::single_shot(Duration::ZERO, {
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().tick(&ui);
+            }
+        }
+    });
+    // 이동/크기 조절을 마친 순간(버튼을 놓을 때) 창 위치·크기를 저장한다.
+    platform::on_drag_finished({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().save_window_placement(&ui);
+            }
+        }
+    });
 
     ui.on_new_game({
         let (app, ui_weak) = (app.clone(), ui.as_weak());
@@ -451,18 +495,6 @@ fn main() -> Result<(), slint::PlatformError> {
     chrome.on_close(|| {
         let _ = slint::quit_event_loop();
     });
-
-    let tick_timer = Timer::default();
-    let tick = {
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().tick(&ui);
-            }
-        }
-    };
-    tick_timer.start(TimerMode::Repeated, TICK, tick.clone());
-    Timer::single_shot(Duration::ZERO, tick);
 
     let _tray = tray::install();
 

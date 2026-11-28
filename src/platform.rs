@@ -2,8 +2,9 @@
 //!
 //! 이 프로그램은 자기 창의 스타일만 바꾼다. 다른 프로세스(게임)에는 어떤 접근도 하지 않는다.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::rc::Rc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{
@@ -152,7 +153,10 @@ unsafe extern "system" fn subclass_proc(
             }
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED if ACTIVE_DRAG.take().is_some() => {
-            DRAG_FINISHED.set(true);
+            // 창 메시지 처리 중에 앱 상태를 건드리지 않도록 이벤트 루프의 다음 차례로 미룬다.
+            if let Some(handler) = DRAG_FINISHED.with_borrow(Clone::clone) {
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || handler());
+            }
         }
         _ => {}
     }
@@ -161,13 +165,13 @@ unsafe extern "system" fn subclass_proc(
 
 thread_local! {
     static ACTIVE_DRAG: Cell<Option<WindowDrag>> = const { Cell::new(None) };
-    /// 이동/크기 조절 드래그가 끝났음 (버튼을 놓음). 틱에서 확인하고 창 위치·크기를 저장한다.
-    static DRAG_FINISHED: Cell<bool> = const { Cell::new(false) };
+    /// 이동/크기 조절 드래그가 끝나면(버튼을 놓으면) 부를 함수 (창 위치·크기 저장)
+    static DRAG_FINISHED: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
-/// 마지막 확인 이후 이동/크기 조절이 끝났으면 true (한 번 읽으면 지워짐).
-pub fn take_drag_finished() -> bool {
-    DRAG_FINISHED.replace(false)
+/// 이동/크기 조절이 끝날 때마다 `handler`를 부른다 (UI 스레드, 이벤트 루프에서).
+pub fn on_drag_finished(handler: impl Fn() + 'static) {
+    DRAG_FINISHED.set(Some(Rc::new(handler)));
 }
 
 /// 왼쪽 버튼을 누른 순간 호출. 버튼을 놓을 때까지 서브클래스가 창을 움직인다.
@@ -221,7 +225,7 @@ impl WindowDrag {
             start.0 + if grow_left { -dx } else { dx },
             start.1 + if grow_up { -dy } else { dy },
         );
-        let (w, h) = resized(start, want, self.min_size, true);
+        let (w, h) = resized(start, want, self.min_size);
 
         // 잡은 모서리만 움직이고 반대편 모서리는 고정
         let left = if grow_left { r.right - w } else { r.left };
@@ -232,9 +236,9 @@ impl WindowDrag {
     }
 }
 
-/// 새 창 크기 계산 (물리 px). 비율 유지 시 더 많이 끈 쪽을 따라가고, 최소 크기는 항상 지킨다.
-fn resized(start: (i32, i32), want: (i32, i32), min: (i32, i32), keep_ratio: bool) -> (i32, i32) {
-    if !keep_ratio || start.0 <= 0 || start.1 <= 0 {
+/// 새 창 크기 계산 (물리 px). 항상 시작 때 비율을 유지하며 더 많이 끈 쪽을 따라가고, 최소 크기는 항상 지킨다.
+fn resized(start: (i32, i32), want: (i32, i32), min: (i32, i32)) -> (i32, i32) {
+    if start.0 <= 0 || start.1 <= 0 {
         return (want.0.max(min.0), want.1.max(min.1));
     }
     let (sw, sh) = (start.0 as f64, start.1 as f64);
@@ -308,15 +312,10 @@ mod tests {
     }
 
     #[test]
-    fn free_resize_respects_minimum() {
-        assert_eq!(resized((260, 180), (300, 100), (180, 125), false), (300, 125));
-    }
-
-    #[test]
     fn ratio_resize_follows_larger_pull_and_keeps_ratio() {
-        assert_eq!(resized((260, 180), (520, 200), (180, 125), true), (520, 360));
-        assert_eq!(resized((260, 180), (270, 360), (180, 125), true), (520, 360));
+        assert_eq!(resized((260, 180), (520, 200), (180, 125)), (520, 360));
+        assert_eq!(resized((260, 180), (270, 360), (180, 125)), (520, 360));
         // 줄일 때도 최소 크기 밑으로는 안 내려가고 비율은 유지
-        assert_eq!(resized((260, 180), (10, 10), (180, 125), true), (181, 125));
+        assert_eq!(resized((260, 180), (10, 10), (180, 125)), (181, 125));
     }
 }

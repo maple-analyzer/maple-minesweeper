@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::clock::millis;
 use crate::config::{beside_exe, write_atomic};
 use crate::game::{Difficulty, Game};
 
@@ -46,7 +47,7 @@ impl SaveStore {
     pub fn save(&self, difficulty: Difficulty, game: &Game, elapsed: Duration) -> std::io::Result<()> {
         let saved = SavedGame {
             difficulty,
-            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms: millis(elapsed),
             board: game.snapshot(),
         };
         let text = toml::to_string_pretty(&saved).map_err(std::io::Error::other)?;
@@ -61,17 +62,19 @@ impl SaveStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TestDir;
     use crate::game::{CellView, Phase};
 
-    fn temp_store(tag: &str) -> SaveStore {
-        let dir = std::env::temp_dir().join(format!("mines-save-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        SaveStore::at(dir.join(FILE_NAME))
+    /// 폴더(`TestDir`)를 살려 두는 동안만 쓸 수 있고, 테스트가 끝나면 폴더째 지워진다.
+    fn temp_store(tag: &str) -> (TestDir, SaveStore) {
+        let dir = TestDir::new(tag);
+        let store = SaveStore::at(dir.file(FILE_NAME));
+        (dir, store)
     }
 
     #[test]
     fn save_load_clear() {
-        let store = temp_store("cycle");
+        let (_dir, store) = temp_store("save-cycle");
         assert!(store.load().is_none());
 
         let mut game = Game::new(Difficulty::Intermediate);
@@ -92,7 +95,7 @@ mod tests {
 
     #[test]
     fn broken_file_starts_fresh() {
-        let store = temp_store("broken");
+        let (_dir, store) = temp_store("save-broken");
         std::fs::write(&store.path, "board = [[[").unwrap();
         assert!(store.load().is_none());
         std::fs::write(&store.path, "difficulty = \"beginner\"\nelapsed_ms = 5\nboard = [\"...\"]").unwrap();

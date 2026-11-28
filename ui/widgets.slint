@@ -27,11 +27,10 @@ export global Fonts {
     // 맑은 고딕: 한글 잉크 중심이 칸 중심보다 0.04em 아래 → 올린다.
     out property <string> malgun-family: "Malgun Gothic";
     out property <float> malgun-ink-shift: -0.04;
-    // Consolas 숫자: 숫자 중심이 칸 중심보다 약 0.076em 위 → 내린다.
-    out property <float> consolas-digit-shift: 0.076;
 }
 
-// 기본 글꼴(맑은 고딕) 글자. 어떤 높이의 칸에 두어도 잉크 중심이 칸 한가운데에 온다.
+// 기본 글꼴(맑은 고딕, 창의 default-font-family) 글자. 어떤 높이의 칸에 두어도 잉크 중심이 칸 한가운데에 온다.
+// 위치·크기는 쓰는 쪽에서 항상 직접 정한다 (레이아웃을 쓰지 않으므로 선호 크기는 두지 않음).
 export component InkText inherits Rectangle {
     in property <string> text;
     in property <color> text-color: Palette.text;
@@ -39,15 +38,8 @@ export component InkText inherits Rectangle {
     in property <int> font-weight: 400;
     in property <TextHorizontalAlignment> horizontal-alignment: left;
 
-    min-width: 0px;
-    preferred-width: label.preferred-width;
-    min-height: label.preferred-height;
-    preferred-height: label.preferred-height;
-    vertical-stretch: 0;
-
     label := Text {
         y: (root.height - self.height) / 2 + root.font-size * Fonts.malgun-ink-shift;
-        font-family: Fonts.malgun-family;
         width: 100%;
         height: self.preferred-height;
         text: root.text;

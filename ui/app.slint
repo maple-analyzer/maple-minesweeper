@@ -3,6 +3,15 @@ import { Chrome, CloseButton, Cross, DragArea, DragKind, Fonts, InkText, PanelBu
 
 export { Chrome, DragKind }
 
+// 효과 시간(ms). 값은 src/fx.rs의 상수를 Rust가 켤 때 한 번 넣는다 (두 곳에 따로 적지 않게).
+export global FxTiming {
+    in property <float> appear-ms;
+    in property <float> glow-ms;
+    in property <float> flash-ms;
+    in property <float> pop-ms;
+    in property <float> ring-half-ms;
+}
+
 // 좌클릭 = 열기/chording (버튼을 놓을 때, 같은 칸 위에서 놓아야 함), 우클릭 = 깃발 → ? → 닫힘 (누르는 즉시).
 // 배치: 가로 = 제목줄 아래 [정보 구역 | 보드], 세로 = 제목줄 아래 정보 구역, 그 아래 보드.
 // 칸 값 (src/main.rs의 cell_code와 같아야 한다):
@@ -32,16 +41,14 @@ export component AppWindow inherits Window {
 
     // 효과 (src/fx.rs). fx-kind: 0 없음, 1 승리 물결, 2 패배 번쩍임·지뢰 공개, 3 새 게임 깔기.
     // fx-t = 효과가 시작된 뒤 흐른 시간(ms, 효과 중에만 Rust가 프레임마다 넣음),
-    // fx-delays[i] = 칸 i의 효과가 시작되는 시각(ms). 음수면 그 칸은 효과 없음.
+    // fx-delays[i] = 칸 i의 효과가 시작되는 시각(ms).
     in property <int> fx-kind;
     in property <float> fx-t;
     in property <[float]> fx-delays;
     // 판이 끝나면 효과 뒤에 보드 가운데 결과 카드. 누르면 사라진다 (보드를 다시 볼 수 있게).
+    // 제목·시간·최고 기록은 outcome·time-text·best-text에서 바로 만든다.
     in-out property <bool> card-shown;
-    in property <string> card-title;
-    in property <string> card-time;
-    in property <string> card-note;
-    // 최고 기록을 깼으면 card-note를 강조
+    // 이번 판으로 최고 기록을 깼으면 "새 기록!"
     in property <bool> card-record;
 
     callback cell-clicked(int, PointerEventButton);
@@ -93,6 +100,12 @@ export component AppWindow inherits Window {
     property <length> board-y: round((root.area-y + (root.area-h - root.rows * root.cell) / 2) / 1phx) * 1phx;
     property <length> gap: max(1phx, round(2px * root.k / 1phx) * 1phx);
     property <length> gap-lead: floor(root.gap / 2 / 1phx) * 1phx;
+    // 모든 칸에 같은 값은 칸마다 계산하지 않고 여기서 한 번만
+    property <length> tile: root.cell - root.gap;
+    property <length> tile-radius: 3px * root.k;
+    property <length> thin: max(1phx, round(1.5px * root.k / 1phx) * 1phx);
+    // 게임이 끝나면 닫힌 칸도 더 이상 반응하지 않는 것처럼 보이게 (마우스 올림·눌림 색 없음)
+    property <bool> live: root.outcome == 0;
 
     // 맨 아래: 빈 곳 어디를 잡아도 창 이동 (보드 칸 위는 칸이 먼저 받으므로 이동되지 않음)
     DragArea { }
@@ -211,67 +224,63 @@ export component AppWindow inherits Window {
     }
 
     // 보드
+    // 칸이 많으므로(고급 480개) 칸 하나에 드는 요소·속성을 최소로 둔다:
+    // 효과 빛은 별도 사각형 대신 배경색에 섞고, 새 게임의 나타남은 opacity 대신 배경 알파로 한다
+    // (opacity·visible은 칸마다 숨은 요소를 하나씩 더 만든다).
     for state[i] in root.cells: Rectangle {
-        property <bool> closed: state == 0;
         property <bool> open: state >= 10;
         property <int> number: state - 10;
-        // 게임이 끝나면 닫힌 칸도 더 이상 반응하지 않는 것처럼 보이게 (마우스 올림·눌림 색 없음)
-        property <bool> live: root.outcome == 0;
 
-        // 효과 (시간 상수는 src/fx.rs의 GLOW_MS, FLASH_MS, POP_MS, APPEAR_MS와 같아야 한다)
-        property <float> delay: root.fx-delays[i];
-        property <bool> fx-on: root.fx-kind != 0 && self.delay >= 0;
-        property <float> local: root.fx-t - self.delay;
+        // 효과 (src/fx.rs). t = 이 칸의 효과가 시작된 뒤 흐른 시간(ms)
+        property <float> t: root.fx-t - root.fx-delays[i];
+        // 패배: 터진 칸·고리가 닿아 공개되는 지뢰·틀린 깃발이 번쩍
+        property <bool> pop: root.fx-kind == 2 && self.t >= 0 && state >= 3 && state <= 5;
         // 새 게임: 0 → 1로 나타남
-        property <float> appear: self.fx-on && root.fx-kind == 3 ? clamp(self.local / 80, 0, 1) : 1;
-        // 승리: 0 → 1 → 0으로 한 번 빛남
-        property <float> glow: self.fx-on && root.fx-kind == 1 ? max(0, 1 - abs(self.local - 160) / 160) : 0;
-        // 패배: 빨간 고리가 지나가며 한 번 빛남 (고리가 닿는 시각 앞뒤 90ms, src/fx.rs의 RING_HALF_MS)
-        property <float> ring: self.fx-on && root.fx-kind == 2 && state != 3 ? max(0, 1 - abs(self.local) / 90) : 0;
-        // 패배: 터진 칸은 길게, 고리가 닿아 공개되는 지뢰는 짧게 번쩍 (1 → 0)
-        property <float> pop: self.fx-on && root.fx-kind == 2 && self.local >= 0 && (state == 3 || state == 4 || state == 5)
-            ? max(0, 1 - self.local / (state == 3 ? 300 : 180)) : 0;
+        property <float> appear: root.fx-kind == 3 ? clamp(self.t / FxTiming.appear-ms, 0, 1) : 1;
+        // 효과 빛의 세기 (0이면 없음). 승리: 한 번 빛남 / 패배: 번쩍(1 → 0), 나머지 칸은 빨간 고리가 지나가며 한 번 빛남
+        property <float> fx-a: root.fx-kind == 1 ? 0.6 * max(0, 1 - abs(self.t / (FxTiming.glow-ms / 2) - 1))
+            : root.fx-kind != 2 ? 0
+            : self.pop ? 0.85 * max(0, 1 - self.t / (state == 3 ? FxTiming.flash-ms : FxTiming.pop-ms))
+            : state != 3 ? 0.5 * max(0, 1 - abs(self.t) / FxTiming.ring-half-ms)
+            : 0;
 
         x: root.board-x + mod(i, root.cols) * root.cell + root.gap-lead;
         y: root.board-y + floor(i / root.cols) * root.cell + root.gap-lead - (1 - self.appear) * 4px * root.k;
-        opacity: self.appear;
-        width: root.cell - root.gap;
-        height: root.cell - root.gap;
-        border-radius: 3px * root.k;
+        width: root.tile;
+        height: root.tile;
+        border-radius: root.tile-radius;
         // 닫힌 칸을 왼쪽 버튼으로 누르고 있으면 눌린 색. 칸 밖으로 빠지면 원래 색 (= 놓아도 안 열림)
-        background: self.open ? Palette.base
-            : state == 1 || state == 3 ? Palette.red
-            : state == 2 ? Palette.yellow
-            : state == 4 ? Palette.surface0
-            : state == 5 ? Palette.surface1
-            : self.live && ta.pressed && ta.has-hover ? Palette.surface0
-            : self.live && ta.has-hover ? Palette.surface2
-            : Palette.surface1;
-        border-width: state == 5 ? max(1phx, round(1.5px * root.k / 1phx) * 1phx) : 0;
+        // 효과 빛은 색 섞기로 (불투명한 칸 위에 알파 a로 덮은 것과 같은 색)
+        background: (root.fx-kind == 1 ? Palette.green : self.pop ? (state == 3 ? Palette.text : Palette.peach) : Palette.red)
+            .mix(self.open ? Palette.base
+                : state == 1 || state == 3 ? Palette.red
+                : state == 2 ? Palette.yellow
+                : state == 4 ? Palette.surface0
+                : state == 5 ? Palette.surface1
+                : root.live && ta.pressed && ta.has-hover ? Palette.surface0
+                : root.live && ta.has-hover ? Palette.surface2
+                : Palette.surface1, self.fx-a)
+            .with-alpha(self.appear);
+        border-width: state == 5 ? root.thin : 0;
         border-color: Palette.red;
 
-        // 효과 빛 (글자 아래에 깔아서 숫자는 그대로 읽힘)
-        // (if로 만들고 지우면 물결이 지나갈 때 칸마다 요소를 새로 만들게 되므로 visible로 숨긴다)
-        Rectangle {
-            visible: parent.glow > 0 || parent.pop > 0 || parent.ring > 0;
-            border-radius: parent.border-radius;
-            background: parent.glow > 0 ? Palette.green
-                : parent.pop > 0 ? (state == 3 ? Palette.text : Palette.peach)
-                : Palette.red;
-            opacity: parent.glow > 0 ? parent.glow * 0.6 : parent.pop > 0 ? parent.pop * 0.85 : parent.ring * 0.5;
-        }
-
-        InkText {
-            width: 100%;
-            height: 100%;
+        // 글자: InkText 대신 Text 하나 (요소 수를 줄임). 빈 칸은 폭을 0으로 두어 글자 배치를 아예 계산하지 않게 한다
+        // (글자 배치 캐시는 Text마다 한 항목씩 잡힌다). 맑은 고딕 잉크 중심 보정은 InkText와 같다.
+        Text {
+            y: self.font-size * Fonts.malgun-ink-shift;
+            width: self.text == "" ? 0 : parent.width;
+            height: parent.height;
             text: parent.open && parent.number > 0 ? "\{parent.number}"
                 : state == 1 || state == 5 ? "F"
                 : state == 2 ? "?"
                 : "";
-            text-color: parent.open ? root.number-color(parent.number) : state == 5 ? Palette.red : Palette.crust;
+            // 새 게임 효과 중 아직 안 나타난 칸에 표시(우클릭)를 하면 글자도 칸과 같이 흐려지게
+            color: (parent.open ? root.number-color(parent.number) : state == 5 ? Palette.red : Palette.crust)
+                .with-alpha(parent.appear);
             font-size: parent.height * 0.6;
             font-weight: 700;
             horizontal-alignment: center;
+            vertical-alignment: center;
         }
 
         if state == 3 || state == 4: Cross {
@@ -320,7 +329,7 @@ export component AppWindow inherits Window {
             width: min(parent.board-w - 16px * root.k, 170px * root.k);
             height: min(parent.board-h - 16px * root.k, 92px * root.k);
             border-radius: 10px * root.k;
-            border-width: max(1phx, round(1.5px * root.k / 1phx) * 1phx);
+            border-width: root.thin;
             border-color: parent.accent;
             background: Palette.surface0;
 
@@ -328,8 +337,8 @@ export component AppWindow inherits Window {
                 y: 8px * root.k;
                 width: 100%;
                 height: 32px * root.k;
-                text: root.card-title;
-                text-color: root.outcome == 1 ? Palette.green : Palette.red;
+                text: root.outcome == 1 ? "승리!" : "펑!";
+                text-color: parent.border-color;
                 font-size: 22px * root.k;
                 font-weight: 700;
                 horizontal-alignment: center;
@@ -338,7 +347,8 @@ export component AppWindow inherits Window {
                 y: 42px * root.k;
                 width: 100%;
                 height: 20px * root.k;
-                text: root.card-time;
+                // 판이 끝나면 타이머가 멈춰 있으므로 정보 구역의 시간과 같다
+                text: "시간 " + root.time-text;
                 text-color: Palette.text;
                 font-size: 13px * root.k;
                 horizontal-alignment: center;
@@ -347,7 +357,7 @@ export component AppWindow inherits Window {
                 y: 63px * root.k;
                 width: 100%;
                 height: 18px * root.k;
-                text: root.card-note;
+                text: root.card-record ? "새 기록!" : root.best-text;
                 text-color: root.card-record ? Palette.peach : Palette.overlay1;
                 font-size: 11px * root.k;
                 font-weight: root.card-record ? 700 : 400;
