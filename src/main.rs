@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod clock;
 mod config;
 mod fx;
@@ -115,7 +116,13 @@ struct App {
     progress_save_failed: bool,
     /// 저장 실패 카드는 한 번 실행에 한 번만 (저장은 클릭마다 하므로)
     save_fail_warned: bool,
+    /// 캡처 직후 잠깐 제목줄에 "캡처됨". 타이머가 끝나면 원래 제목으로 돌아간다.
+    captured: bool,
+    notice_timer: Timer,
 }
+
+/// 캡처 후 제목줄에 "캡처됨"을 보여 주는 시간
+const CAPTURED_NOTICE: Duration = Duration::from_secs(2);
 
 struct Effect {
     start: Instant,
@@ -278,10 +285,43 @@ impl App {
         self.show_notice(ui);
     }
 
-    /// 제목줄: 설정 파일이 깨져 있거나(이번 실행 내내) 마지막 저장이 실패했으면 "저장 안 됨"
+    /// 제목줄: 캡처 직후면 잠깐 "캡처됨", 설정 파일이 깨져 있거나(이번 실행 내내) 마지막 저장이 실패했으면 "저장 안 됨"
     fn show_notice(&self, ui: &AppWindow) {
         let unsaved = self.store.problem.is_some() || self.config_save_failed || self.progress_save_failed;
-        ui.set_notice(if unsaved { "저장 안 됨" } else { "" }.into());
+        let notice = if self.captured {
+            "캡처됨"
+        } else if unsaved {
+            "저장 안 됨"
+        } else {
+            ""
+        };
+        ui.set_notice(notice.into());
+    }
+
+    /// 트레이 메뉴 Capture: 창을 바탕화면에 PNG로 저장한다. 성공은 제목줄에 잠깐, 실패는 카드로 알린다.
+    fn capture(&mut self, ui: &AppWindow) {
+        match capture::save(ui.window()) {
+            Ok(_) => {
+                self.captured = true;
+                self.show_notice(ui);
+                self.notice_timer.restart();
+            }
+            Err(reason) => {
+                self.cards.push_back(Card {
+                    title: "캡처 실패".into(),
+                    line: "바탕화면에 저장하지 못했어요".into(),
+                    note: reason.into(),
+                    tone: CardTone::Warn,
+                    ..Card::default()
+                });
+                self.show_cards(ui);
+            }
+        }
+    }
+
+    fn end_captured_notice(&mut self, ui: &AppWindow) {
+        self.captured = false;
+        self.show_notice(ui);
     }
 
     /// 효과를 시작한다 (앞의 효과는 끊는다). `pending` 칸은 차례가 올 때까지 이전 모습을 유지한다.
@@ -581,6 +621,8 @@ fn main() -> Result<(), slint::PlatformError> {
         config_save_failed: false,
         progress_save_failed: false,
         save_fail_warned: false,
+        captured: false,
+        notice_timer: Timer::default(),
     }));
     {
         let mut a = app.borrow_mut();
@@ -596,6 +638,8 @@ fn main() -> Result<(), slint::PlatformError> {
         a.fx_timer.start(TimerMode::Repeated, FRAME, handler(&app, &ui, App::fx_frame));
         a.fx_timer.stop();
         a.tick_timer.start(TimerMode::Repeated, TICK, handler(&app, &ui, App::tick));
+        a.notice_timer.start(TimerMode::SingleShot, CAPTURED_NOTICE, handler(&app, &ui, App::end_captured_notice));
+        a.notice_timer.stop();
     }
     // 이벤트 루프가 돌자마자 한 번: 창 핸들을 최대한 빨리 잡아 포커스를 뺏지 않는 창으로 만든다.
     Timer::single_shot(Duration::ZERO, handler(&app, &ui, App::tick));
@@ -624,7 +668,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = slint::quit_event_loop();
     });
 
-    let _tray = tray::install();
+    ui.on_capture(handler(&app, &ui, App::capture));
+    // 트레이 메뉴는 다른 스레드에서 불릴 수 있으므로 창 작업은 이벤트 루프로 넘긴다
+    let ui_weak = ui.as_weak();
+    let _tray = tray::install(move || {
+        let _ = ui_weak.upgrade_in_event_loop(|ui| ui.invoke_capture());
+    });
 
     ui.show()?;
     slint::run_event_loop()?;

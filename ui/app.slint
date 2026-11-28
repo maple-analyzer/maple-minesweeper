@@ -86,6 +86,8 @@ export component AppWindow inherits Window {
     callback tile-mark(int);
     callback new-game();
     callback level-chosen(Level);
+    // 트레이 메뉴 Capture (Rust가 메뉴 스레드에서 이벤트 루프로 넘겨 부름)
+    callback capture();
 
     // 숫자 색 (roadmap.md 색상 규칙). 0은 쓰지 않는다.
     pure function number-color(n: int) -> color {

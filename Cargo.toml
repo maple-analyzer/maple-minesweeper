@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 fastrand = "2.5.0"
+# 캡처 저장용. Slint가 이미 쓰는 버전이라 exe가 거의 안 커짐
+png = "0.18.1"
 raw-window-handle = "0.6.2"
 serde = { version = "1.0.229", features = ["derive"] }
 # GPU 없이 소프트웨어 렌더러 + winit 백엔드만 사용 (빠른 시작, 적은 메모리)
@@ -24,6 +26,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
