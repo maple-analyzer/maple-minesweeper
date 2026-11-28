@@ -4,8 +4,8 @@
 *.pdb
 
 # 앱이 실행 중 만드는 파일 (개인별 설정 / 진행 중인 판)
-config.toml
-save.toml
+minesweeper.toml
+minesweeper-save.toml
 *.toml.tmp
 
 # Editors / IDEs
